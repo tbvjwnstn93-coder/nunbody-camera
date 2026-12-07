@@ -124,8 +124,8 @@
   // ---------- 화면 전환 ----------
   function show(id) {
     document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
-    if (id === 'screen-camera') { startCamera(); requestAnimationFrame(layoutVF); }
-    else if (id === 'screen-records' || id === 'screen-detail') stopCamera();
+    // 홈 화면 앱은 카메라를 끄면 다시 켤 때마다 권한을 또 물어서, 화면을 옮겨도 카메라는 켜 둔다
+    if (id === 'screen-camera') { ensureCamera(); requestAnimationFrame(layoutVF); }
   }
 
   // ---------- 카메라 ----------
@@ -152,6 +152,14 @@
       msg.classList.remove('hidden');
     } finally { starting = false; }
   }
+  function cameraAlive() {
+    return !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live');
+  }
+  // 살아 있는 스트림이 있으면 재사용하고, 끊긴 경우에만 새로 연다
+  function ensureCamera() {
+    if (cameraAlive()) { if (video.paused) video.play().catch(() => {}); return; }
+    stream = null; startCamera();
+  }
   function stopCamera() {
     if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; video.srcObject = null; }
   }
@@ -159,8 +167,7 @@
   video.addEventListener('resize', layoutVF);
   window.addEventListener('resize', () => setTimeout(layoutVF, 60));
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopCamera();
-    else if ($('screen-camera').classList.contains('active')) startCamera();
+    if (!document.hidden && $('screen-camera').classList.contains('active')) ensureCamera();
   });
 
   // 뷰파인더를 카메라 비율에 정확히 맞춰서, 화면에 보이는 것 = 저장되는 사진이 되게 한다
