@@ -12,6 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
+  const APP_VERSION = 'v5 (12.07)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -743,7 +744,17 @@
 
   // ---------- 시작 ----------
   if (document.fonts && document.fonts.load) document.fonts.load('600 100px "Barlow Condensed"').catch(() => {});
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // 새 버전이 올라오면 자동으로 한 번 새로고침
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloaded) { reloaded = true; location.reload(); }
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((r) => r.update()).catch(() => {});
+  }
+  $('app-version').textContent = APP_VERSION;
   renderTimer(); renderGuides(); renderPose(); initMotion();
   startCamera(); layoutVF();
   // 처음 열 때: 목표 날짜와 이름 입력
