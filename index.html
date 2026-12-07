@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="눈바디">
+<meta name="theme-color" content="#0E0F11">
+<title>눈바디 카메라</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<!-- 촬영 화면 -->
+<section id="screen-camera" class="screen active">
+  <header class="topbar">
+    <button id="btn-records" class="icon-btn" aria-label="기록 보기">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+    </button>
+    <div class="title">눈바디 카메라</div>
+    <button id="btn-settings" class="icon-btn" aria-label="설정">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+    </button>
+  </header>
+
+  <div class="seg" id="pose-seg" role="tablist" aria-label="포즈">
+    <button data-pose="front" role="tab">정면</button>
+    <button data-pose="side" role="tab">측면</button>
+    <button data-pose="back" role="tab">후면</button>
+  </div>
+
+  <div class="vf-wrap" id="vf-wrap">
+    <div class="vf" id="vf">
+      <video id="video" playsinline muted autoplay></video>
+      <img id="ghost" alt="" aria-hidden="true">
+      <div id="guides" class="guides">
+        <div class="guide h" data-key="shoulder"><span>어깨선</span></div>
+        <div class="guide h" data-key="navel"><span>배꼽선</span></div>
+        <div class="guide v" data-key="center"></div>
+      </div>
+      <div id="level" class="pill level">수평 확인 중</div>
+      <button id="btn-sensor" class="pill sensor hidden">수평계 켜기</button>
+      <div id="bright" class="chip bright hidden"></div>
+      <div id="guide-edit-hint" class="chip edit-hint hidden">선을 끌어서 위치를 맞추고, 다 되면 완료</div>
+      <button id="btn-guide-done" class="chip done hidden">완료</button>
+      <div id="countdown" class="countdown hidden"></div>
+      <div id="cam-msg" class="cam-msg hidden"></div>
+      <div class="ghostbar" id="ghostbar">
+        <div class="ghost-thumb" id="ghost-thumb"></div>
+        <div class="ghost-info">
+          <div class="muted">겹쳐보기 기준</div>
+          <div id="ghost-label" class="strong">아직 사진 없음</div>
+        </div>
+        <label for="ghost-op" class="muted nowrap" id="ghost-op-label">40%</label>
+        <input id="ghost-op" type="range" min="0" max="80" value="40" aria-label="겹쳐보기 투명도">
+      </div>
+    </div>
+  </div>
+
+  <footer class="shutter-row">
+    <button id="btn-set" class="small-btn" aria-label="세트 촬영 켜고 끄기">세트<br><b id="set-state">켬</b></button>
+    <button id="btn-shutter" class="shutter" aria-label="촬영"><span></span></button>
+    <button id="btn-timer" class="small-btn timer" aria-label="타이머">5s</button>
+  </footer>
+  <div class="foot-note" id="foot-note">세트 촬영 1/3, 정면 → 측면 → 후면</div>
+</section>
+
+<!-- 확인, 저장 화면 -->
+<section id="screen-review" class="screen">
+  <header class="topbar">
+    <button id="btn-back-review" class="icon-btn" aria-label="다시 찍기">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <div class="title" id="review-title">정면 확인</div>
+    <div class="icon-btn ghost-space"></div>
+  </header>
+  <div class="review-img-wrap"><img id="review-img" alt="스탬프가 들어간 촬영 사진"></div>
+  <div class="opts">
+    <div class="opt-row">
+      <label for="weight">체중</label>
+      <div class="weight-box"><input id="weight" type="number" inputmode="decimal" step="0.1" placeholder="비워도 됨"><span>kg</span></div>
+    </div>
+    <div class="opt-row">
+      <label for="opt-dday" id="opt-dday-label">바프 D-day 표시</label>
+      <input id="opt-dday" type="checkbox" checked>
+    </div>
+    <div class="opt-row">
+      <span>컨디션</span>
+      <div class="tags" id="tags">
+        <button data-tag="공복">공복</button>
+        <button data-tag="운동 후">운동 후</button>
+        <button data-tag="식후">식후</button>
+      </div>
+    </div>
+  </div>
+  <footer class="btn-row">
+    <button id="btn-retake" class="btn">다시 찍기</button>
+    <button id="btn-save" class="btn primary">저장</button>
+  </footer>
+</section>
+
+<!-- 기록 화면 -->
+<section id="screen-records" class="screen">
+  <header class="topbar">
+    <button id="btn-back-records" class="icon-btn" aria-label="카메라로">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <div class="title">기록</div>
+    <div class="icon-btn ghost-space"></div>
+  </header>
+  <div class="seg small" id="rec-seg">
+    <button data-pose="all" class="on">전체</button>
+    <button data-pose="front">정면</button>
+    <button data-pose="side">측면</button>
+    <button data-pose="back">후면</button>
+  </div>
+  <div id="rec-list" class="rec-list"></div>
+</section>
+
+<!-- 사진 상세 -->
+<section id="screen-detail" class="screen">
+  <header class="topbar">
+    <button id="btn-back-detail" class="icon-btn" aria-label="기록으로">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <div class="title" id="detail-title"></div>
+    <div class="icon-btn ghost-space"></div>
+  </header>
+  <div class="review-img-wrap"><img id="detail-img" alt="저장된 사진"></div>
+  <div class="detail-meta" id="detail-meta"></div>
+  <footer class="btn-row">
+    <button id="btn-del" class="btn">삭제</button>
+    <button id="btn-ghost-this" class="btn">겹쳐보기 기준</button>
+    <button id="btn-share" class="btn primary">사진 앱에 저장</button>
+  </footer>
+</section>
+
+<!-- 설정 -->
+<div id="sheet" class="sheet hidden" role="dialog" aria-label="설정">
+  <div class="sheet-card">
+    <div class="sheet-head"><b>설정</b><button id="btn-sheet-close" class="text-btn">닫기</button></div>
+    <button id="btn-edit-guides" class="row-btn">가이드선 위치 맞추기</button>
+    <div class="opt-row">
+      <label for="dday-date">D-day 날짜</label>
+      <input id="dday-date" type="date">
+    </div>
+    <div class="opt-row">
+      <label for="dday-name">D-day 이름</label>
+      <input id="dday-name" type="text" maxlength="8">
+    </div>
+    <div class="opt-row">
+      <label for="opt-save-original">원본도 사진 앱에 저장</label>
+      <input id="opt-save-original" type="checkbox">
+    </div>
+    <div class="opt-row">
+      <label for="opt-guides">가이드선 표시</label>
+      <input id="opt-guides" type="checkbox" checked>
+    </div>
+    <p class="sheet-note">사진은 이 폰 안에만 저장돼요. 서버로 올라가지 않아요.</p>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="vendor/piexif.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
