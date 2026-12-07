@@ -166,6 +166,27 @@
   </div>
 </div>
 
+<!-- 처음 열 때 D-day 설정 -->
+<div id="onboard" class="sheet hidden" role="dialog" aria-label="D-day 설정">
+  <div class="sheet-card">
+    <div class="sheet-head"><b>목표 날짜 정하기</b></div>
+    <p class="sheet-note" style="margin:0 0 10px">사진 스탬프에 "이름 D-남은 날"로 표시돼요. 예: 바프 D-120</p>
+    <div class="opt-row">
+      <label for="ob-date">날짜</label>
+      <input id="ob-date" type="date">
+    </div>
+    <div class="opt-row">
+      <label for="ob-name">이름</label>
+      <input id="ob-name" type="text" maxlength="8" placeholder="예: 바프">
+    </div>
+    <p class="sheet-note">나중에 설정에서 바꿀 수 있어요. 가이드선 위치도 설정에서 맞춰 주세요.</p>
+    <div class="btn-row" style="padding:14px 0 0">
+      <button id="ob-skip" class="btn">건너뛰기</button>
+      <button id="ob-save" class="btn primary">저장</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
 <script src="vendor/piexif.js"></script>

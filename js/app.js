@@ -16,7 +16,7 @@
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
     guides: { shoulder: 0.30, navel: 0.60, center: 0.5 },
-    ddayDate: '2027-07-01', ddayName: '바프', ddayOn: true, saveOriginal: false,
+    ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
     ghostId: { front: null, side: null, back: null }, lastTag: null
   };
   let S = loadSettings();
@@ -108,10 +108,10 @@
     const target = new Date(y, mo - 1, da);
     const today = new Date(d.getFullYear(), d.getMonth(), d.getDate());
     const diff = Math.round((target - today) / 86400000);
-    const name = S.ddayName || 'D-day';
-    if (diff > 0) return `${name} D-${diff}`;
-    if (diff === 0) return `${name} D-DAY`;
-    return `${name} D+${-diff}`;
+    const pre = S.ddayName ? S.ddayName + ' ' : '';
+    if (diff > 0) return `${pre}D-${diff}`;
+    if (diff === 0) return `${pre}D-DAY`;
+    return `${pre}D+${-diff}`;
   }
 
   // ---------- 토스트 ----------
@@ -388,7 +388,8 @@
     $('review-title').textContent = `${POSE_KO[shot.pose]} 확인`;
     $('weight').value = '';
     $('opt-dday').checked = S.ddayOn;
-    $('opt-dday-label').textContent = `${S.ddayName || 'D-day'} D-day 표시`;
+    $('opt-dday-label').textContent = `${S.ddayName ? S.ddayName + ' ' : ''}D-day 표시`;
+    $('opt-dday').closest('.opt-row').classList.toggle('hidden', !S.ddayDate);
     renderTags();
     show('screen-review');
     renderReview();
@@ -655,10 +656,16 @@
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   renderTimer(); renderGuides(); renderPose(); initMotion();
   startCamera(); layoutVF();
-  if (!localStorage.getItem('nb.guidesSet')) {
-    localStorage.setItem('nb.guidesSet', '1');
-    setTimeout(() => toast('처음이면 설정에서 가이드선 위치를 맞춰 주세요', 3200), 1200);
-  }
+  // 처음 열 때: 목표 날짜와 이름 입력
+  function closeOnboard() { localStorage.setItem('nb.onboarded', '1'); $('onboard').classList.add('hidden'); }
+  $('ob-skip').addEventListener('click', closeOnboard);
+  $('ob-save').addEventListener('click', () => {
+    const d = $('ob-date').value, n = $('ob-name').value.trim();
+    if (!d) { toast('날짜를 골라 주세요'); return; }
+    S.ddayDate = d; S.ddayName = n; S.ddayOn = true; saveSettings();
+    closeOnboard(); toast('저장했어요. 가이드선은 설정에서 맞출 수 있어요', 2800);
+  });
+  if (!localStorage.getItem('nb.onboarded') && !S.ddayDate) $('onboard').classList.remove('hidden');
 
   // 테스트용 노출
   window.__nb = { ddayText, stampLines, metaFor, fmtDate, S };
