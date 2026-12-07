@@ -49,6 +49,11 @@ input{font-family:inherit}
 .pill{position:absolute;left:50%;top:12px;transform:translateX(-50%);background:rgba(14,15,17,.8);padding:7px 12px;border-radius:20px;font-size:13px;white-space:nowrap}
 .level.ok{color:var(--ok)} .level.bad{color:var(--warn)}
 .sensor{top:52px;color:var(--accent);font-weight:700}
+.flip-btn{position:absolute;right:10px;top:10px;width:44px;height:44px;border-radius:22px;background:rgba(14,15,17,.8);display:flex;align-items:center;justify-content:center}
+.flip-btn svg{width:22px;height:22px;fill:none;stroke:#F4F4F2;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.zoom-btn{position:absolute;right:10px;bottom:76px;min-width:52px;height:36px;padding:0 10px;border-radius:18px;background:rgba(14,15,17,.8);color:#FFB27F;font-family:"Barlow Condensed",sans-serif;font-size:18px;font-weight:600}
+.vf video{transform-origin:center center}
+.sheet select{height:36px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:15px;padding:0 8px;font-family:inherit}
 .chip{position:absolute;background:rgba(14,15,17,.8);padding:6px 10px;border-radius:10px;font-size:12px;color:#D6D7DA}
 .bright{left:10px;top:56px}
 .bright.bad{color:var(--warn)}

@@ -46,6 +46,10 @@
       </div>
       <div id="level" class="pill level">수평 확인 중</div>
       <button id="btn-sensor" class="pill sensor hidden">수평계 켜기</button>
+      <button id="btn-flip" class="flip-btn" aria-label="전면, 후면 카메라 전환">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><path d="M9.5 13.5a2.5 2.5 0 0 1 4.6-1.4M14.5 13.5a2.5 2.5 0 0 1-4.6 1.4"/><path d="M14 10.5l.4 1.7-1.7.3M10 16.5l-.4-1.7 1.7-.3"/></svg>
+      </button>
+      <button id="btn-zoom" class="zoom-btn" aria-label="확대 배율 바꾸기">1x</button>
       <div id="bright" class="chip bright hidden"></div>
       <div id="guide-edit-hint" class="chip edit-hint hidden">선을 끌어서 위치를 맞추고, 다 되면 완료</div>
       <button id="btn-guide-done" class="chip done hidden">완료</button>
@@ -153,6 +157,14 @@
     <div class="opt-row">
       <label for="dday-name">D-day 이름</label>
       <input id="dday-name" type="text" maxlength="8">
+    </div>
+    <div class="opt-row">
+      <label for="opt-photo-save">사진 앱 저장</label>
+      <select id="opt-photo-save">
+        <option value="set">세트 끝에 한 번에</option>
+        <option value="each">한 장마다</option>
+        <option value="off">안 함 (앱에만)</option>
+      </select>
     </div>
     <div class="opt-row">
       <label for="opt-save-original">원본도 사진 앱에 저장</label>

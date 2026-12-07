@@ -17,7 +17,8 @@
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
     guides: { shoulder: 0.30, navel: 0.60, center: 0.5 },
     ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
-    ghostId: { front: null, side: null, back: null }, lastTag: null
+    ghostId: { front: null, side: null, back: null }, lastTag: null,
+    facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set'
   };
   let S = loadSettings();
   function loadSettings() {
@@ -25,7 +26,8 @@
       const raw = JSON.parse(localStorage.getItem('nb.settings') || '{}');
       return Object.assign({}, DEFAULTS, raw, {
         guides: Object.assign({}, DEFAULTS.guides, raw.guides || {}),
-        ghostId: Object.assign({}, DEFAULTS.ghostId, raw.ghostId || {})
+        ghostId: Object.assign({}, DEFAULTS.ghostId, raw.ghostId || {}),
+        zoom: Object.assign({}, DEFAULTS.zoom, raw.zoom || {})
       });
     } catch (e) { return JSON.parse(JSON.stringify(DEFAULTS)); }
   }
@@ -141,11 +143,12 @@
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }
+        video: { facingMode: { ideal: S.facing }, width: { ideal: 1920 }, height: { ideal: 1440 } }
       });
       video.srcObject = stream;
       await video.play().catch(() => {});
       msg.classList.add('hidden');
+      initZoom();
     } catch (e) {
       msg.textContent = '카메라 권한이 필요해요.\n설정 > 사파리 > 카메라에서 허용한 뒤 앱을 다시 열어 주세요.';
       msg.style.whiteSpace = 'pre-line';
@@ -180,6 +183,74 @@
     vf.style.width = Math.round(w) + 'px';
     vf.style.height = Math.round(h) + 'px';
   }
+
+  // ---------- 확대, 카메라 전환 ----------
+  // 기기가 지원하면 카메라 자체 줌(화질 유지), 아니면 가운데를 잘라 확대(디지털 줌)
+  let hwZoom = null, digitalZoom = 1;
+  const MAX_DIGITAL = 3;
+  function curTrack() { return stream ? stream.getVideoTracks()[0] : null; }
+  function initZoom() {
+    hwZoom = null;
+    const t = curTrack();
+    try {
+      const c = t && t.getCapabilities ? t.getCapabilities() : null;
+      if (c && c.zoom && c.zoom.max > 1) hwZoom = { min: Math.max(1, c.zoom.min || 1), max: Math.min(c.zoom.max, 6) };
+    } catch (e) {}
+    setZoom(S.zoom[S.facing] || 1, true);
+  }
+  function zoomRange() { return hwZoom ? [hwZoom.min, hwZoom.max] : [1, MAX_DIGITAL]; }
+  function setZoom(z, quiet) {
+    const [lo, hi] = zoomRange();
+    z = Math.round(Math.min(hi, Math.max(lo, z)) * 10) / 10;
+    S.zoom[S.facing] = z;
+    if (hwZoom) {
+      digitalZoom = 1;
+      const t = curTrack();
+      if (t) t.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {});
+    } else digitalZoom = z;
+    applyVideoTransform();
+    $('btn-zoom').textContent = (Number.isInteger(z) ? z : z.toFixed(1)) + 'x';
+    if (!quiet) saveSettings();
+  }
+  function applyVideoTransform() {
+    const mx = S.facing === 'user' ? -1 : 1;
+    video.style.transform = `scale(${mx * digitalZoom}, ${digitalZoom})`;
+  }
+  const ZOOM_STEPS = [1, 1.5, 2, 3];
+  $('btn-zoom').addEventListener('click', () => {
+    const cur = S.zoom[S.facing] || 1, [, hi] = zoomRange();
+    const next = ZOOM_STEPS.find((v) => v > cur + 0.05 && v <= hi);
+    setZoom(next || 1);
+  });
+  // 두 손가락으로 벌리고 오므려서 확대
+  const pts = new Map(); let pinch0 = null;
+  vf.addEventListener('pointerdown', (e) => {
+    if (editingGuides) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), z: S.zoom[S.facing] || 1 };
+    }
+  });
+  vf.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch0 && pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch0.d > 10) setZoom(pinch0.z * d / pinch0.d, true);
+    }
+  });
+  const pinchEnd = (e) => { pts.delete(e.pointerId); if (pts.size < 2 && pinch0) { pinch0 = null; saveSettings(); } };
+  vf.addEventListener('pointerup', pinchEnd);
+  vf.addEventListener('pointercancel', pinchEnd);
+
+  $('btn-flip').addEventListener('click', () => {
+    S.facing = S.facing === 'user' ? 'environment' : 'user';
+    saveSettings();
+    stopCamera(); startCamera();
+    toast(S.facing === 'user' ? '전면 카메라' : '후면 카메라', 1200);
+  });
 
   // ---------- 포즈, 고스트 ----------
   let ghostRec = null, ghostURL = null;
@@ -351,7 +422,7 @@
   });
 
   // ---------- 촬영 ----------
-  let counting = false, shot = null, setId = null;
+  let counting = false, shot = null, setId = null, pendingSet = [];
   $('btn-shutter').addEventListener('click', () => {
     if (counting || editingGuides) return;
     if (!video.videoWidth) { toast('카메라가 아직 준비되지 않았어요'); return; }
@@ -368,16 +439,21 @@
   });
 
   function capture() {
-    const w = video.videoWidth, h = video.videoHeight;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    // 화면에 보이는 그대로 저장: 디지털 줌이면 가운데를 잘라내고, 전면 카메라는 거울처럼 좌우 반전
+    const w = Math.round(vw / digitalZoom), h = Math.round(vh / digitalZoom);
     const c = document.createElement('canvas'); c.width = w; c.height = h;
-    c.getContext('2d').drawImage(video, 0, 0, w, h);
+    const cx = c.getContext('2d');
+    if (S.facing === 'user') { cx.translate(w, 0); cx.scale(-1, 1); }
+    cx.drawImage(video, (vw - w) / 2, (vh - h) / 2, w, h, 0, 0, w, h);
     const now = new Date();
     if (S.pose === 'front' || !setId || !S.setMode) setId = 'set_' + now.getTime();
     shot = {
       canvas: c, takenAt: now, pose: S.pose, setId,
       roll: roll == null ? null : +roll.toFixed(2), pitch: pitch == null ? null : +pitch.toFixed(2),
       brightness: lumaOf(c), guides: Object.assign({}, S.guides),
-      tag: S.lastTag, weight: null
+      tag: S.lastTag, weight: null,
+      facing: S.facing, zoom: S.zoom[S.facing] || 1
     };
     openReview();
   }
@@ -460,7 +536,7 @@
       takenAt: rec.takenAt.toISOString(), tz: tzOffset(rec.takenAt), pose: rec.pose,
       tag: rec.tag ? TAG_CODE[rec.tag] : null, weight: rec.weight,
       roll: rec.roll, pitch: rec.pitch, brightness: rec.brightness == null ? null : Math.round(rec.brightness),
-      guides: rec.guides
+      guides: rec.guides, facing: rec.facing, zoom: rec.zoom
     };
   }
   function jpegWithExif(canvas, rec, kind, quality) {
@@ -528,18 +604,30 @@
     const base = fileBase(rec);
     const files = [new File([stamped], base + '.jpg', { type: 'image/jpeg' })];
     if (S.saveOriginal) files.push(new File([original], base + '_original.jpg', { type: 'image/jpeg' }));
-    const shareP = shareFiles(files);
+    // 사진 앱 저장: 한 장마다 / 세트 끝에 한 번에 / 안 함
+    let shareP = Promise.resolve('skip'), queued = false;
+    if (S.photoSave === 'each') shareP = shareFiles(files);
+    else if (S.photoSave === 'set') {
+      if (pendingSet.length && pendingSet[0].setId !== rec.setId) pendingSet = [];
+      pendingSet.push({ setId: rec.setId, files });
+      const setDone = !S.setMode || rec.pose === POSES[POSES.length - 1];
+      if (setDone) {
+        const all = pendingSet.flatMap((x) => x.files); pendingSet = [];
+        shareP = shareFiles(all).then((r) => (r === 'shared' || r === 'downloaded') ? 'shared-set' : r);
+      } else queued = true;
+    }
 
     const stored = {
       id: rec.id, setId: rec.setId, takenAt: rec.takenAt.toISOString(), pose: rec.pose,
       tag: rec.tag, weight: rec.weight, roll: rec.roll, pitch: rec.pitch,
-      brightness: rec.brightness, guides: rec.guides, ddayOn: S.ddayOn,
+      brightness: rec.brightness, guides: rec.guides, ddayOn: S.ddayOn, facing: rec.facing, zoom: rec.zoom,
       original, stamped, thumb: thumbOf(shot.canvas)
     };
     const saveP = dbPut(stored);
     Promise.all([saveP, shareP]).then(([, r]) => {
-      if (r === 'cancelled') toast('앱에는 저장했어요. 사진 앱 저장은 취소됐어요.', 2800);
+      if (r === 'cancelled') toast('앱에는 저장했어요. 사진 앱 저장은 취소됐어요. 기록에서 다시 저장할 수 있어요.', 3200);
       else if (r === 'failed') toast('앱에는 저장했어요. 사진 앱 저장은 실패했어요.', 2800);
+      else if (queued) toast(`${POSE_KO[rec.pose]} 저장했어요. 사진 앱에는 세트 끝에 한 번에 저장돼요.`, 2600);
       else toast(`${POSE_KO[rec.pose]} 저장했어요`);
       afterSave(rec.pose);
     }).catch(() => toast('저장 중 문제가 생겼어요. 다시 시도해 주세요.', 3000));
@@ -638,6 +726,7 @@
     $('dday-date').value = S.ddayDate || '';
     $('dday-name').value = S.ddayName || '';
     $('opt-save-original').checked = S.saveOriginal;
+    $('opt-photo-save').value = S.photoSave;
     $('opt-guides').checked = S.showGuides;
     $('sheet').classList.remove('hidden');
   }
@@ -647,6 +736,7 @@
   $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
   $('dday-date').addEventListener('change', (e) => { S.ddayDate = e.target.value; saveSettings(); });
   $('dday-name').addEventListener('input', (e) => { S.ddayName = e.target.value.trim(); saveSettings(); });
+  $('opt-photo-save').addEventListener('change', (e) => { S.photoSave = e.target.value; saveSettings(); });
   $('opt-save-original').addEventListener('change', (e) => { S.saveOriginal = e.target.checked; saveSettings(); });
   $('opt-guides').addEventListener('change', (e) => { S.showGuides = e.target.checked; saveSettings(); renderGuides(); });
   $('btn-edit-guides').addEventListener('click', () => { closeSheet(); setGuideEdit(true); });
