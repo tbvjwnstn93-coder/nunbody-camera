@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v22 (12.08)';
+  const APP_VERSION = 'v23 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -505,6 +505,18 @@
     }
     return U ? I / U : 0;
   }
+  // 폰 높이: 폰을 든 손(검지 끝, 없으면 손목)이 어깨 가운데보다 몸통 길이의 몇 배만큼 위에 있는지
+  function phoneHeight(L, w, h) {
+    if (!L || !L[11] || !L[23]) return null;
+    const P = (i) => [L[i][0] * w, L[i][1] * h];
+    const sm = [(P(11)[0] + P(12)[0]) / 2, (P(11)[1] + P(12)[1]) / 2], hm = [(P(23)[0] + P(24)[0]) / 2, (P(23)[1] + P(24)[1]) / 2];
+    const torso = Math.hypot(sm[0] - hm[0], sm[1] - hm[1]); if (!torso) return null;
+    const side = L[15][1] < L[16][1] ? 0 : 1; // 더 높이 든 손
+    const wr = side ? 16 : 15, fi = side ? 20 : 19;
+    if (L[wr][1] * h > hm[1]) return null; // 폰을 든 손이 없음
+    const tip = (L[fi] && L[fi][2] > 0.3) ? P(fi) : P(wr);
+    return (sm[1] - tip[1]) / torso;
+  }
   // 방향 안내: 기준 윤곽과 지금 몸의 크기, 위치, 기울기, 돌아선 정도를 비교해 가장 큰 차이 하나를 알려준다
   let liveHint = '';
   function computeHint(det) {
@@ -532,6 +544,8 @@
     if (Math.abs(dx) > 0.08) c.push([Math.abs(dx) * 0.8, dx > 0 ? '몸이 화면 오른쪽에 치우쳤어요' : '몸이 화면 왼쪽에 치우쳤어요']);
     if (Math.abs(dy) > 0.08) c.push([Math.abs(dy) * 0.8, dy > 0 ? '몸이 화면 아래쪽이에요, 폰을 조금 아래로' : '몸이 화면 위쪽이에요, 폰을 조금 위로']);
     if (Math.abs(tilt) > 3) c.push([Math.abs(tilt) / 40, '몸이 기울었어요, 똑바로 서요']);
+    const ph = phoneHeight(L, video.videoWidth || 1, video.videoHeight || 1), rph = phoneHeight(Rl, olRef.w, olRef.h);
+    if (ph != null && rph != null && Math.abs(ph - rph) > 0.1) c.push([Math.abs(ph - rph) * 0.9, ph > rph ? '폰을 조금 낮게 들어요' : '폰을 조금 높게 들어요']);
     if (!c.length) return '';
     c.sort((a, b) => b[0] - a[0]);
     return c[0][1];
@@ -1794,6 +1808,8 @@
       if (A && B) fb.iou = iou(A, B);
       const ta = torsoW(ref.r, ref.im.w, ref.im.h), tb = torsoW(rec, im.w, im.h);
       if (ta && tb) { fb.size = tb.torso / ta.torso; fb.span = tb.span / ta.span; }
+      const pa = phoneHeight(ref.r.lm, ref.im.w, ref.im.h), pb = phoneHeight(rec.lm, im.w, im.h);
+      if (pa != null && pb != null) fb.phone = pb - pa;
       if (adj && adj.dr) fb.tilt = adj.dr * 180 / Math.PI;
     } catch (e) {}
     return fb;
@@ -1804,6 +1820,7 @@
     if (fb.iou != null) out.push(`기준과 일치 ${Math.round(fb.iou * 100)}%`);
     if (fb.size && Math.abs(fb.size - 1) >= 0.05) out.push(`기준보다 ${Math.round(Math.abs(fb.size - 1) * 100)}% ${fb.size > 1 ? '가까이(크게)' : '멀리(작게)'} 찍힘`);
     if (fb.tilt && Math.abs(fb.tilt) >= 1.5) out.push(`몸이 ${Math.abs(fb.tilt).toFixed(0)}도 기울어짐`);
+    if (fb.phone != null && Math.abs(fb.phone) >= 0.1) out.push(`폰을 기준보다 ${fb.phone > 0 ? '높게' : '낮게'} 들었음`);
     if (fb.span) {
       if (pose === 'side' && fb.span > 1.15) out.push('기준보다 덜 돌아섬');
       else if (pose === 'side' && fb.span < 0.87) out.push('기준보다 더 돌아섬');
