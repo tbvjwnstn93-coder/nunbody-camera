@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v18 (12.08)';
+  const APP_VERSION = 'v19 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -22,12 +22,19 @@
     facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false,
     refManual: { front: false, side: false, back: false }, refSig: {}
   };
+  // 가이드선은 포즈마다 따로: { front: {shoulder, navel, center}, side: {...}, back: {...} }
+  function migrateGuides(g) {
+    const base = { shoulder: 0.30, navel: 0.60, center: 0.5 };
+    if (!g) return { front: Object.assign({}, base), side: Object.assign({}, base), back: Object.assign({}, base) };
+    if (typeof g.shoulder === 'number') { const one = Object.assign({}, base, g); return { front: Object.assign({}, one), side: Object.assign({}, one), back: Object.assign({}, one) }; }
+    return { front: Object.assign({}, base, g.front || {}), side: Object.assign({}, base, g.side || {}), back: Object.assign({}, base, g.back || {}) };
+  }
   let S = loadSettings();
   function loadSettings() {
     try {
       const raw = JSON.parse(localStorage.getItem('nb.settings') || '{}');
       return Object.assign({}, DEFAULTS, raw, {
-        guides: Object.assign({}, DEFAULTS.guides, raw.guides || {}),
+        guides: migrateGuides(raw.guides),
         ghostId: Object.assign({}, DEFAULTS.ghostId, raw.ghostId || {}),
         zoom: Object.assign({}, DEFAULTS.zoom, raw.zoom || {}),
         refManual: Object.assign({}, DEFAULTS.refManual, raw.refManual || {})
@@ -311,6 +318,8 @@
       ? `세트 촬영 ${i}/3, 정면 → 측면 → 후면`
       : `${POSE_KO[S.pose]}만 촬영`;
     $('set-state').textContent = S.setMode ? '켬' : '끔';
+    renderGuides();
+    if (editingGuides) $('guide-edit-hint').textContent = `${POSE_KO[S.pose]} 가이드선: 선을 끌어서 맞추고 완료. 다른 포즈는 위 탭으로 바꿔서 따로 맞춰요`;
     loadGhost();
   }
   async function loadGhost() {
@@ -352,16 +361,21 @@
 
   // ---------- 가이드선 ----------
   let editingGuides = false;
+  function curGuides() {
+    if (!S.guides[S.pose]) S.guides = migrateGuides(S.guides);
+    return S.guides[S.pose];
+  }
   function renderGuides() {
     guidesEl.classList.toggle('hidden', !S.showGuides && !editingGuides);
     guidesEl.querySelectorAll('.guide').forEach((g) => {
-      const v = S.guides[g.dataset.key];
+      const v = curGuides()[g.dataset.key];
       if (g.classList.contains('h')) g.style.top = (v * 100) + '%';
       else g.style.left = (v * 100) + '%';
     });
   }
   function setGuideEdit(on) {
     editingGuides = on;
+    $('guide-edit-hint').textContent = `${POSE_KO[S.pose]} 가이드선: 선을 끌어서 맞추고 완료. 다른 포즈는 위 탭으로 바꿔서 따로 맞춰요`;
     guidesEl.classList.toggle('editing', on);
     $('guide-edit-hint').classList.toggle('hidden', !on);
     $('btn-guide-done').classList.toggle('hidden', !on);
@@ -378,13 +392,13 @@
     const r = vf.getBoundingClientRect();
     const isH = dragKey !== 'center';
     let v = isH ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
-    S.guides[dragKey] = Math.min(0.97, Math.max(0.03, v));
+    curGuides()[dragKey] = Math.min(0.97, Math.max(0.03, v));
     renderGuides();
   });
   const endDrag = () => { if (dragKey) { dragKey = null; saveSettings(); } };
   guidesEl.addEventListener('pointerup', endDrag);
   guidesEl.addEventListener('pointercancel', endDrag);
-  $('btn-guide-done').addEventListener('click', () => { setGuideEdit(false); saveSettings(); toast('가이드선 위치를 저장했어요'); });
+  $('btn-guide-done').addEventListener('click', () => { setGuideEdit(false); saveSettings(); toast(`${POSE_KO[S.pose]} 가이드선 위치를 저장했어요`); });
 
   // ---------- 수평계 ----------
   let roll = null, pitch = null, motionSeen = false;
@@ -500,7 +514,7 @@
     shot = {
       canvas: c, takenAt: now, pose: S.pose, setId,
       roll: roll == null ? null : +roll.toFixed(2), pitch: pitch == null ? null : +pitch.toFixed(2),
-      brightness: lumaOf(c), guides: Object.assign({}, S.guides),
+      brightness: lumaOf(c), guides: Object.assign({}, curGuides()),
       tag: S.lastTag, weight: null,
       facing: S.facing, zoom: S.zoom[S.facing] || 1
     };
