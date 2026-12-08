@@ -178,3 +178,9 @@ input{font-family:inherit}
 .cmp-box.tl #cmp-cb,.cmp-box.tl .cmp-tag.b{display:none}
 .cmp-box.fitting{outline:2px dashed var(--accent);outline-offset:-2px}
 .cmp-picks.hidden{display:none}
+
+/* ---------- v13 ---------- */
+.detail-meta{white-space:pre-line}
+.edit-fb{left:6px;bottom:6px;right:104px;z-index:3;line-height:1.5;white-space:normal}
+.rec-item.is-ref{outline:2px solid var(--accent);outline-offset:-2px}
+.rec-item.is-ref::before{content:"기준";position:absolute;left:4px;top:4px;font-size:10px;font-weight:700;background:var(--accent);color:var(--accent-ink);padding:1px 6px;border-radius:6px}

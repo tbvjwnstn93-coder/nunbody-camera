@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v12 (12.08)';
+  const APP_VERSION = 'v13 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -847,7 +847,7 @@
     return { a, b, c, d, e, f };
   }
   function fullMatrix(rec, w, h, adjOverride) {
-    return withAdjust(baseMatrix(rec, w, h), adjOverride !== undefined ? adjOverride : rec.adjust);
+    return withAdjust(baseMatrix(rec, w, h), adjOverride !== undefined ? adjOverride : (rec.adjust || rec.autoAdj));
   }
   function drawAligned(ctx, img, w, h, rec, ox, oy, scale, adjOverride) {
     // ox, oy, scale: 출력 위치와 배율(미리보기용). 기본 1080x1440 전체.
@@ -869,6 +869,42 @@
     const m = rec.mask; if (!m || !m.data) return null;
     return { w: m.w, h: m.h, data: m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data) };
   }
+  // 찍을 때마다 달라지는 부위(머리와 폰, 폰을 든 팔)는 맞추기 계산에서 뺀다. 원본 픽셀 좌표 기준.
+  function exclZones(rec, w, h) {
+    const L = rec.lm; if (!L) return null;
+    const P = (i) => [L[i][0] * w, L[i][1] * h];
+    const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const torso = Math.hypot(...[0, 1].map((k) => mid(P(11), P(12))[k] - mid(P(23), P(24))[k]));
+    const zones = [];
+    // 머리(마스크, 폰 포함): 코를 중심으로 머리 폭보다 조금 크게
+    const ear = Math.hypot(P(7)[0] - P(8)[0], P(7)[1] - P(8)[1]);
+    zones.push({ a: P(0), b: P(0), r: Math.max(0.32 * torso, 1.0 * ear) });
+    // 손목이 골반보다 위에 있는 팔 = 폰을 든 팔
+    const hipY = mid(P(23), P(24))[1];
+    [[11, 13, 15, 19], [12, 14, 16, 20]].forEach(([sh, el, wr, fi]) => {
+      if (L[wr][1] * h > hipY - 0.05 * torso) return;
+      const r = 0.14 * torso, f = P(fi), wv = P(wr);
+      const tip = [f[0] + (f[0] - wv[0]) * 1.5, f[1] + (f[1] - wv[1]) * 1.5]; // 손 너머 폰까지
+      zones.push({ a: P(el), b: P(wr), r }, { a: P(wr), b: tip, r: r * 1.3 }, { a: mid(P(sh), P(el)), b: P(el), r });
+    });
+    return zones;
+  }
+  function inZones(z, x, y) {
+    for (let i = 0; i < z.length; i++) {
+      const q = z[i], ax = q.a[0], ay = q.a[1], bx = q.b[0] - ax, by = q.b[1] - ay;
+      const L2 = bx * bx + by * by;
+      let t = L2 ? ((x - ax) * bx + (y - ay) * by) / L2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const dx = x - ax - t * bx, dy = y - ay - t * by;
+      if (dx * dx + dy * dy < q.r * q.r) return true;
+    }
+    return false;
+  }
+  const zoneCache = new Map();
+  function zonesOf(rec, w, h) {
+    const k = rec.id + ':' + w + 'x' + h;
+    if (!zoneCache.has(k)) { zoneCache.set(k, exclZones(rec, w, h)); if (zoneCache.size > 30) zoneCache.delete(zoneCache.keys().next().value); }
+    return zoneCache.get(k);
+  }
   function warpMask(rec, w, h, adj) {
     const md = maskData(rec); if (!md) return null;
     const m = fullMatrix(rec, w, h, adj);
@@ -876,12 +912,14 @@
     // 역변환: p = M^-1 (o - t)
     const ia = m.d / det, ib = -m.b / det, ic = -m.c / det, id = m.a / det;
     const out = new Uint8Array(GW * GH), sx = AW / GW, sy = AH / GH, kx = md.w / w, ky = md.h / h;
+    const z = zonesOf(rec, w, h);
     for (let y = BAND0; y < BAND1; y++) {
       const oy = (y + 0.5) * sy - m.f;
       for (let x = 0; x < GW; x++) {
         const ox = (x + 0.5) * sx - m.e;
-        const px = (ia * ox + ic * oy) * kx, py = (ib * ox + id * oy) * ky;
-        const ix = px | 0, iy = py | 0;
+        const qx = ia * ox + ic * oy, qy = ib * ox + id * oy;
+        if (z && inZones(z, qx, qy)) { out[y * GW + x] = 2; continue; } // 2 = 계산에서 제외
+        const ix = (qx * kx) | 0, iy = (qy * ky) | 0;
         if (ix >= 0 && iy >= 0 && ix < md.w && iy < md.h) out[y * GW + x] = md.data[iy * md.w + ix];
       }
     }
@@ -889,7 +927,7 @@
   }
   function iou(a, b) {
     let i = 0, u = 0;
-    for (let k = BAND0 * GW; k < BAND1 * GW; k++) { const x = a[k], y = b[k]; i += x & y; u += x | y; }
+    for (let k = BAND0 * GW; k < BAND1 * GW; k++) { const x = a[k], y = b[k]; if (x === 2 || y === 2) continue; i += x & y; u += x | y; }
     return u ? i / u : 0;
   }
   // refRec(기준)와 rec의 원본 크기(w, h)가 필요
@@ -1054,6 +1092,7 @@
     }
     if (!editRec.points) editRec.points = defaultPoints();
     renderHandles(); renderEditPreview();
+    $('edit-fb').classList.add('hidden'); updateEditFeedback();
   }
   function layoutEdit() {
     const st = $('edit-stage'), box = $('edit-box');
@@ -1086,12 +1125,34 @@
       ? '측면은 보이는 쪽 어깨 끝과 골반(허리띠 높이)에 점을 맞춰 주세요'
       : '점이 어긋나면 끌어서 양쪽 어깨 끝, 골반 가운데(허리띠 높이)에 맞춰 주세요';
   }
+  // 정리 화면: 기준 사진과 비교한 피드백과, 기준에 맞춘 미리보기
+  let fbSeq = 0;
+  async function updateEditFeedback() {
+    const seq = ++fbSeq, el = $('edit-fb');
+    try {
+      const ref = await getRef(editRec.pose);
+      if (seq !== fbSeq) return;
+      if (!ref || ref.rec.id === editRec.id) {
+        editRec.previewAdj = null;
+        el.textContent = ref ? `${POSE_KO[editRec.pose]} 기준 사진이에요` : `${POSE_KO[editRec.pose]} 첫 사진이라 기준 사진이 돼요`;
+        el.classList.remove('hidden'); renderEditPreview(); return;
+      }
+      const r = Object.assign({}, editRec);
+      if (!r.mask || !r.lm) { el.classList.add('hidden'); return; }
+      const adj = fitTo(ref.r, ref.im, r, editImg);
+      if (seq !== fbSeq) return;
+      editRec.previewAdj = adj || null;
+      const t = fbText(makeFeedback(ref, r, editImg, editRec.adjust || adj), editRec.pose);
+      el.textContent = t; el.classList.toggle('hidden', !t);
+      renderEditPreview();
+    } catch (e) { el.classList.add('hidden'); }
+  }
   let previewRAF = 0;
   function renderEditPreview() {
     cancelAnimationFrame(previewRAF);
     previewRAF = requestAnimationFrame(() => {
       const c = $('edit-preview'), x = c.getContext('2d');
-      drawAligned(x, editImg.img, editImg.w, editImg.h, editRec, 0, 0, c.width / AW);
+      drawAligned(x, editImg.img, editImg.w, editImg.h, editRec, 0, 0, c.width / AW, editRec.adjust || editRec.previewAdj || null);
       x.strokeStyle = 'rgba(127,216,255,.9)'; x.lineWidth = 1; x.setLineDash([4, 3]);
       [SY, HY].forEach((y) => { x.beginPath(); x.moveTo(0, y * c.height); x.lineTo(c.width, y * c.height); x.stroke(); });
       x.setLineDash([]);
@@ -1109,7 +1170,7 @@
     editRec.points[dragH] = [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
     renderHandles(); renderEditPreview();
   });
-  const endH = () => { dragH = null; };
+  const endH = () => { if (dragH) { dragH = null; updateEditFeedback(); } };
   $('edit-box').addEventListener('pointerup', endH);
   $('edit-box').addEventListener('pointercancel', endH);
   document.querySelectorAll('#edit-pose button').forEach((b) => b.addEventListener('click', () => {
@@ -1118,7 +1179,7 @@
       if (editRec.auto) editRec.points = JSON.parse(JSON.stringify(pickPoints(editRec.auto, editRec.pose)));
       else if (editRec.pose !== 'side') editRec.points.rs = [Math.max(0, editRec.points.ls[0] - 0.15), editRec.points.ls[1]];
     }
-    fillEditFields(); renderHandles(); renderEditPreview();
+    fillEditFields(); renderHandles(); renderEditPreview(); updateEditFeedback();
   }));
   document.querySelectorAll('#edit-tags button').forEach((b) => b.addEventListener('click', () => {
     editRec.tag = editRec.tag === b.dataset.tag ? null : b.dataset.tag; fillEditFields();
@@ -1146,7 +1207,14 @@
       });
       if (editIsNew) Object.assign(stored, await blobToBin(editRec.original));
       delete stored.original; delete stored.stamped;
+      const isRef = S.ghostId[stored.pose] === stored.id;
+      if (!editIsNew && isRef) stored.editedAt = Date.now();
+      // 포즈가 바뀌었으면 예전 포즈의 기준 표시는 정리
+      POSES.forEach((p) => { if (p !== stored.pose && S.ghostId[p] === stored.id) { S.ghostId[p] = null; saveSettings(); } });
       await dbPut(stored);
+      // 이 포즈 기준 사진에 맞춰 두기(처음 사진이면 이 사진이 기준이 됨)
+      await ensureFitted(stored, editImg, true).catch(() => {});
+      if (!editIsNew && isRef) await refitPose(stored.pose, true);
       if (editIsNew) { toast('저장했어요', 1200); qi += 1; openQueueItem(); }
       else { toast('위치를 고쳤어요', 1200); openView(stored.id); }
     } catch (e) {
@@ -1181,10 +1249,11 @@
       const h = document.createElement('h3'); h.className = 'rec-month'; h.textContent = k; box.appendChild(h);
       const grid = document.createElement('div'); grid.className = 'rec-grid month';
       items.forEach((r) => {
-        const b = document.createElement('button'); b.className = 'rec-item' + (r.points ? '' : ' unaligned');
+        const isRef = S.ghostId[r.pose] === r.id;
+        const b = document.createElement('button'); b.className = 'rec-item' + (r.points ? '' : ' unaligned') + (isRef ? ' is-ref' : '');
         b.style.backgroundImage = `url(${r.thumb})`;
         const d = new Date(r.takenAt);
-        b.setAttribute('aria-label', `${fmtShort(d)} ${fmtTime(d)} ${POSE_KO[r.pose]}`);
+        b.setAttribute('aria-label', `${fmtShort(d)} ${fmtTime(d)} ${POSE_KO[r.pose]}${isRef ? ' 기준 사진' : ''}`);
         const i = document.createElement('i'); i.textContent = `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${POSE_KO[r.pose]}`; b.appendChild(i);
         b.addEventListener('click', () => openView(r.id));
         grid.appendChild(b);
@@ -1219,17 +1288,9 @@
   // ---------- 사진 보기 ----------
   let viewRec = null, viewURL = null, viewStamped = null;
   async function renderStampedAligned(rec) {
-    const r = recWithDate(rec);
     const im = await loadImg(rec);
-    if (!r.points) {
-      const L = await detectPose(im.img).catch(() => null);
-      const p = pointsFromLandmarks(L, im.w, im.h);
-      r.points = p ? pickPoints(p, r.pose) : defaultPoints();
-      r.lm = rec.lm = p ? p.lm : null; r.mask = rec.mask = p ? p.mask : null;
-      rec.points = r.points; rec.ptsV = 2;
-      rec.thumb = alignedThumb(im.img, im.w, im.h, r);
-      await dbPut(rec);
-    }
+    await ensureDetected(rec, im);
+    const r = await ensureFitted(rec, im);
     return maybeStamp(alignedCanvas(im.img, im.w, im.h, r), r);
   }
   async function openView(id) {
@@ -1250,6 +1311,12 @@
       if (viewURL) URL.revokeObjectURL(viewURL);
       viewURL = URL.createObjectURL(viewStamped); $('view-img').src = viewURL;
       $('view-img').classList.remove('hidden');
+      const fresh = await dbGet(rec.id);
+      const isRef = S.ghostId[rec.pose] === rec.id;
+      const fbt = isRef ? `${POSE_KO[rec.pose]} 기준 사진이에요` : fbText(fresh && fresh.fb, rec.pose);
+      if (fbt) $('view-meta').textContent = parts.join(' / ') + '\n' + fbt;
+      $('btn-view-ghost').textContent = isRef ? '기준 사진' : '기준으로';
+      $('btn-view-ghost').disabled = isRef;
     } catch (e) {
       $('view-meta').textContent = '이 사진의 원본을 읽을 수 없어요. 삭제하고 다시 추가해 주세요.';
     } finally { busy(false); }
@@ -1261,16 +1328,21 @@
     const files = [new File([viewStamped], fileBase(recWithDate(viewRec)) + '.jpg', { type: 'image/jpeg' })];
     shareFiles(files).then((r) => { if (r === 'failed') toast('사진 앱 저장에 실패했어요'); });
   });
-  $('btn-view-ghost').addEventListener('click', () => {
-    if (!viewRec) return;
+  $('btn-view-ghost').addEventListener('click', async () => {
+    if (!viewRec || S.ghostId[viewRec.pose] === viewRec.id) return;
+    if (!confirm(`이 사진을 ${POSE_KO[viewRec.pose]} 기준 사진으로 할까요? 같은 포즈 사진을 모두 이 사진에 다시 맞춰요.`)) return;
     S.ghostId[viewRec.pose] = viewRec.id; saveSettings();
-    toast(`${POSE_KO[viewRec.pose]} 겹쳐보기 기준으로 정했어요`);
+    await refitPose(viewRec.pose, true);
+    toast(`${POSE_KO[viewRec.pose]} 기준 사진으로 정했어요`);
+    openView(viewRec.id);
   });
   $('btn-view-del').addEventListener('click', async () => {
     if (!viewRec || !confirm('이 사진을 삭제할까요? 사진 앱에 저장한 사진은 그대로 남아요.')) return;
     await dbDel(viewRec.id);
+    const wasRef = S.ghostId[viewRec.pose] === viewRec.id, pose = viewRec.pose;
     POSES.forEach((p) => { if (S.ghostId[p] === viewRec.id) S.ghostId[p] = null; });
     saveSettings(); viewRec = null;
+    if (wasRef) await refitPose(pose, true);
     show('screen-home'); renderHome();
   });
 
@@ -1296,27 +1368,39 @@
     const det = m.a * m.d - m.b * m.c; if (!det) return null;
     const ia = m.d / det, ib = -m.b / det, ic = -m.c / det, id = m.a / det;
     const bw = DBOX.x1 - DBOX.x0 + 2, bh = DBOX.y1 - DBOX.y0 + 2, sx = AW / DG_W, sy = AH / DG_H, kx = g.w / im.w, ky = g.h / im.h;
-    const raw = new Float32Array(bw * bh);
+    const raw = new Float32Array(bw * bh), bad = new Uint8Array(bw * bh);
+    const z = zonesOf(rec, im.w, im.h);
     for (let y = 0; y < bh; y++) {
       const oy = (DBOX.y0 - 1 + y + 0.5) * sy - m.f;
       for (let x = 0; x < bw; x++) {
         const ox = (DBOX.x0 - 1 + x + 0.5) * sx - m.e;
-        const px = (ia * ox + ic * oy) * kx, py = (ib * ox + id * oy) * ky;
-        const ix = px | 0, iy = py | 0;
-        raw[y * bw + x] = (ix >= 0 && iy >= 0 && ix < g.w && iy < g.h) ? g.data[iy * g.w + ix] : 0;
+        const qx = ia * ox + ic * oy, qy = ib * ox + id * oy;
+        const ix = (qx * kx) | 0, iy = (qy * ky) | 0;
+        const inside = ix >= 0 && iy >= 0 && ix < g.w && iy < g.h;
+        raw[y * bw + x] = inside ? g.data[iy * g.w + ix] : 0;
+        if (!inside || (z && inZones(z, qx, qy))) bad[y * bw + x] = 1;
       }
     }
-    const out = new Float32Array((bw - 2) * (bh - 2));
-    let mean = 0;
+    const n = (bw - 2) * (bh - 2), out = new Float32Array(n), ok = new Uint8Array(n);
     for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) {
-      const gx = raw[y * bw + x + 1] - raw[y * bw + x - 1], gy = raw[(y + 1) * bw + x] - raw[(y - 1) * bw + x];
-      const v = Math.sqrt(gx * gx + gy * gy); out[(y - 1) * (bw - 2) + x - 1] = v; mean += v;
+      const k = y * bw + x, o = (y - 1) * (bw - 2) + x - 1;
+      if (bad[k] || bad[k - 1] || bad[k + 1] || bad[k - bw] || bad[k + bw]) continue;
+      const gx = raw[k + 1] - raw[k - 1], gy = raw[k + bw] - raw[k - bw];
+      out[o] = Math.sqrt(gx * gx + gy * gy); ok[o] = 1;
     }
-    mean /= out.length;
-    let ss = 0; for (let i = 0; i < out.length; i++) { out[i] -= mean; ss += out[i] * out[i]; }
-    return { v: out, n: Math.sqrt(ss) || 1 };
+    return { v: out, ok };
   }
-  function ncc(a, b) { let s = 0; for (let i = 0; i < a.v.length; i++) s += a.v[i] * b.v[i]; return s / (a.n * b.n); }
+  // 두 사진 모두 계산에 쓸 수 있는 칸만으로 상관계수
+  function ncc(a, b) {
+    let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let i = 0; i < a.v.length; i++) {
+      if (!a.ok[i] || !b.ok[i]) continue;
+      const x = a.v[i], y = b.v[i]; n++; sa += x; sb += y; saa += x * x; sbb += y * y; sab += x * y;
+    }
+    if (n < 200) return -1;
+    const cov = sab - sa * sb / n, va = saa - sa * sa / n, vb = sbb - sb * sb / n;
+    return cov / Math.sqrt(va * vb + 1e-9);
+  }
   function detailAdjust(refRec, refIm, rec, im, start) {
     try {
       const A = detailPatch(refRec, refIm, refRec.adjust); if (!A) return start;
@@ -1407,10 +1491,88 @@
     }
     return recWithDate(rec);
   }
+  // ---------- 고정 기준 사진 ----------
+  // 포즈마다 기준 사진 하나에 모든 사진을 맞춰 두면, 어떤 두 장을 골라도, 타임랩스에서도 위치가 같다
+  async function getRef(pose) {
+    let ref = S.ghostId[pose] ? await dbGet(S.ghostId[pose]).catch(() => null) : null;
+    if (!ref || ref.broken || ref.pose !== pose) {
+      const list = (await dbList().catch(() => [])).filter((r) => r.pose === pose).reverse(); // 오래된 순
+      ref = null;
+      for (const c of list) { const r = await dbGet(c.id); if (r && !r.broken) { ref = r; break; } }
+      S.ghostId[pose] = ref ? ref.id : null; saveSettings();
+    }
+    if (!ref) return null;
+    let im; try { im = await loadImg(ref); } catch (e) { return null; }
+    const r = await ensureDetected(ref, im);
+    return { rec: ref, r, im, key: ref.id + ':' + (ref.editedAt || 0) };
+  }
+  function torsoW(rec, w, h) {
+    const L = rec.lm; if (!L) return null;
+    const sm = [(L[11][0] + L[12][0]) / 2 * w, (L[11][1] + L[12][1]) / 2 * h], hm = [(L[23][0] + L[24][0]) / 2 * w, (L[23][1] + L[24][1]) / 2 * h];
+    return { torso: Math.hypot(sm[0] - hm[0], sm[1] - hm[1]) / w, span: Math.hypot((L[11][0] - L[12][0]) * w, (L[11][1] - L[12][1]) * h) / Math.hypot(sm[0] - hm[0], sm[1] - hm[1]) };
+  }
+  // 찍는 습관 피드백: 기준 사진과 비교한 일치도, 거리, 기울기, 돌아선 정도
+  function makeFeedback(ref, rec, im, adj) {
+    const fb = {};
+    try {
+      const A = warpMask(ref.r, ref.im.w, ref.im.h, ref.r.adjust), B = warpMask(rec, im.w, im.h, adj || null);
+      if (A && B) fb.iou = iou(A, B);
+      const ta = torsoW(ref.r, ref.im.w, ref.im.h), tb = torsoW(rec, im.w, im.h);
+      if (ta && tb) { fb.size = tb.torso / ta.torso; fb.span = tb.span / ta.span; }
+      if (adj && adj.dr) fb.tilt = adj.dr * 180 / Math.PI;
+    } catch (e) {}
+    return fb;
+  }
+  function fbText(fb, pose) {
+    if (!fb) return '';
+    const out = [];
+    if (fb.iou != null) out.push(`기준과 일치 ${Math.round(fb.iou * 100)}%`);
+    if (fb.size && Math.abs(fb.size - 1) >= 0.05) out.push(`기준보다 ${Math.round(Math.abs(fb.size - 1) * 100)}% ${fb.size > 1 ? '가까이(크게)' : '멀리(작게)'} 찍힘`);
+    if (fb.tilt && Math.abs(fb.tilt) >= 1.5) out.push(`몸이 ${Math.abs(fb.tilt).toFixed(0)}도 기울어짐`);
+    if (fb.span) {
+      if (pose === 'side' && fb.span > 1.15) out.push('기준보다 덜 돌아섬');
+      else if (pose === 'side' && fb.span < 0.87) out.push('기준보다 더 돌아섬');
+      else if (pose !== 'side' && fb.span < 0.9) out.push('몸이 비스듬히 돌아감');
+    }
+    return out.join(', ');
+  }
+  // rec(DB 원본 객체)를 기준 사진에 맞춰 autoAdj, 피드백, 썸네일을 저장
+  async function ensureFitted(rec, im, force) {
+    const ref = await getRef(rec.pose);
+    if (!ref || ref.rec.id === rec.id) {
+      if (rec.autoAdj || rec.fitKey || (ref && ref.rec.id === rec.id && rec.fb)) {
+        delete rec.autoAdj; rec.fitKey = ref ? ref.key : null; delete rec.fb;
+        try { rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec)); } catch (e) {}
+        await dbPut(rec).catch(() => {});
+      }
+      return recWithDate(rec);
+    }
+    if (!force && rec.fitKey === ref.key) return recWithDate(rec);
+    const r = await ensureDetected(rec, im);
+    const adj = fitTo(ref.r, ref.im, r, im);
+    if (adj && (adj.dx || adj.dy || adj.ds !== 1 || adj.dr)) rec.autoAdj = adj; else delete rec.autoAdj;
+    rec.fb = makeFeedback(ref, r, im, rec.adjust || rec.autoAdj);
+    rec.fitKey = ref.key;
+    try { rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec)); } catch (e) {}
+    await dbPut(rec).catch(() => {});
+    return recWithDate(rec);
+  }
+  // 한 포즈의 사진 전부를 기준에 다시 맞추기
+  async function refitPose(pose, showBusy) {
+    const list = (await dbList().catch(() => [])).filter((r) => r.pose === pose);
+    for (let i = 0; i < list.length; i++) {
+      if (showBusy) busy(true, `기준 사진에 맞추는 중 ${i + 1}/${list.length}`);
+      const rec = await dbGet(list[i].id); if (!rec || rec.broken) continue;
+      let im; try { im = await loadImg(rec); } catch (e) { continue; }
+      await ensureFitted(rec, im).catch(() => {});
+    }
+    if (showBusy) busy(false);
+  }
   async function drawOne(id, canvas) {
     const rec = await dbGet(id); if (!rec) return null;
     let im; try { im = await loadImg(rec); } catch (e) { return null; }
-    const r = await ensureDetected(rec, im);
+    await ensureDetected(rec, im);
+    const r = await ensureFitted(rec, im);
     drawAligned(canvas.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 1);
     r._im = im;
     return r;
@@ -1418,14 +1580,10 @@
   async function drawCompare() {
     cmpA = await drawOne($('cmp-a').value, $('cmp-ca'));
     cmpB = await drawOne($('cmp-b').value, $('cmp-cb'));
-    // 이후 사진을 이전 사진의 몸 윤곽에 자동으로 맞춤(손으로 조정해 저장한 사진은 그 값을 그대로 씀)
-    let auto = false;
-    if (cmpA && cmpB && !cmpB.adjust && cmpA._im && cmpB._im) {
-      const adj = fitTo(cmpA, cmpA._im, cmpB, cmpB._im);
-      if (adj && (adj.dx || adj.dy || adj.ds !== 1 || adj.dr)) { cmpB.autoAdj = adj; auto = true; drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, adj); }
-    }
-    const lab = (r) => r ? `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}` : '';
-    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB) + (auto ? ' 자동 맞춤' : '');
+    // 두 사진 모두 기준 사진에 맞춰 저장된 값으로 그린다
+    const refId = S.ghostId[cmpPose];
+    const lab = (r) => r ? `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}${r.id === refId ? ' 기준' : ''}` : '';
+    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB);
   }
   $('cmp-a').addEventListener('change', () => { setFitting(false); drawCompare(); });
   $('cmp-b').addEventListener('change', () => { setFitting(false); drawCompare(); });
@@ -1461,9 +1619,12 @@
     if (!cmpB) return;
     const rec = await dbGet(cmpB.id); if (!rec) return;
     rec.adjust = fitAdj; cmpB.adjust = fitAdj;
+    const isRef = S.ghostId[rec.pose] === rec.id;
+    if (isRef) rec.editedAt = Date.now();
     try { rec.thumb = alignedThumb(cmpB._im.img, cmpB._im.w, cmpB._im.h, Object.assign(recWithDate(rec))); } catch (e) {}
     await dbPut(rec);
     setFitting(false); toast('이 사진의 위치를 저장했어요', 1600);
+    if (isRef) { await refitPose(rec.pose, true); await drawCompare(); }
   });
 
   // 비교 화면 터치: 밀어서 비교 / 미세 조정
@@ -1514,18 +1675,14 @@
   async function buildTLFrames() {
     const out = [];
     const n = cmpList.length;
-    let ref = null;
     for (let i = 0; i < n; i++) {
       busy(true, `타임랩스 만드는 중 ${i + 1}/${n}`);
       const rec = await dbGet(cmpList[i].id); if (!rec) continue;
       let im; try { im = await loadImg(rec); } catch (e) { continue; }
-      const r = await ensureDetected(rec, im);
-      // 첫 장의 몸 윤곽에 나머지를 자동으로 맞춤
-      let adj;
-      if (!ref) ref = { r, im };
-      else if (!r.adjust) adj = fitTo(ref.r, ref.im, r, im) || undefined;
+      await ensureDetected(rec, im);
+      const r = await ensureFitted(rec, im); // 기준 사진에 맞춘 값 사용
       const c = document.createElement('canvas'); c.width = AW / 2; c.height = AH / 2;
-      drawAligned(c.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 0.5, adj);
+      drawAligned(c.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 0.5);
       const st = r.noStamp ? c : drawStamp(c, r);
       const blob = await new Promise((res) => st.toBlob(res, 'image/jpeg', 0.85));
       const fim = new Image(); fim.src = URL.createObjectURL(blob); await fim.decode();
@@ -1645,7 +1802,12 @@
       .then((r) => r.update()).catch(() => {});
   }
   $('app-version').textContent = APP_VERSION;
-  renderTimer(); renderGuides(); migrateBlobs().then(renderHome);
+  renderTimer(); renderGuides();
+  // 시작할 때: 예전 형식 옮기기 → 목록 → 뒤에서 조용히 기준 사진에 맞추기
+  migrateBlobs().then(renderHome).then(async () => {
+    for (const p of POSES) await refitPose(p, false).catch(() => {});
+    if ($('screen-home').classList.contains('active')) renderHome();
+  });
   // 처음 열 때: 목표 날짜와 이름 입력
   function closeOnboard() { localStorage.setItem('nb.onboarded', '1'); $('onboard').classList.add('hidden'); }
   $('ob-skip').addEventListener('click', closeOnboard);
