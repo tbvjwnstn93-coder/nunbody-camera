@@ -1,0 +1,2 @@
+MediaPipe Pose (@mediapipe/pose 0.5.1675469404), Apache License 2.0, Copyright Google LLC.
+https://github.com/google/mediapipe/blob/master/LICENSE

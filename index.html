@@ -13,14 +13,14 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/app.css?v=5">
+<link rel="stylesheet" href="css/app.css?v=6">
 </head>
 <body>
 
 <!-- 촬영 화면 -->
-<section id="screen-camera" class="screen active">
+<section id="screen-camera" class="screen">
   <header class="topbar">
-    <button id="btn-records" class="icon-btn" aria-label="기록 보기">
+    <button id="btn-records" class="icon-btn" aria-label="홈으로">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
     </button>
     <div class="title">눈바디 카메라</div>
@@ -109,41 +109,152 @@
   </footer>
 </section>
 
-<!-- 기록 화면 -->
-<section id="screen-records" class="screen">
+<!-- 홈: 사진 목록 -->
+<section id="screen-home" class="screen active">
   <header class="topbar">
-    <button id="btn-back-records" class="icon-btn" aria-label="카메라로">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
-    </button>
-    <div class="title">기록</div>
     <div class="icon-btn ghost-space"></div>
+    <div class="title">눈바디</div>
+    <button id="btn-settings-home" class="icon-btn" aria-label="설정">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+    </button>
   </header>
-  <div class="seg small" id="rec-seg">
+  <div class="home-actions">
+    <label class="act primary" for="in-camera">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      찍기
+    </label>
+    <label class="act" for="in-library">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M5 17l5-5 4 4 2-2 3 3"/></svg>
+      사진 추가
+    </label>
+    <button id="btn-compare" class="act">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="7" height="14" rx="1.5"/><rect x="13.5" y="5" width="7" height="14" rx="1.5"/></svg>
+      비교
+    </button>
+  </div>
+  <input id="in-camera" type="file" accept="image/*" capture="environment" class="hidden-input">
+  <input id="in-library" type="file" accept="image/*" multiple class="hidden-input">
+  <div class="seg small" id="home-seg">
     <button data-pose="all" class="on">전체</button>
     <button data-pose="front">정면</button>
     <button data-pose="side">측면</button>
     <button data-pose="back">후면</button>
   </div>
-  <div id="rec-list" class="rec-list"></div>
+  <div id="home-list" class="rec-list"></div>
+  <button id="btn-live" class="live-link">겹쳐보기 촬영 (카메라 권한 필요)</button>
 </section>
 
-<!-- 사진 상세 -->
-<section id="screen-detail" class="screen">
+<!-- 정렬 확인, 수정 -->
+<section id="screen-edit" class="screen">
   <header class="topbar">
-    <button id="btn-back-detail" class="icon-btn" aria-label="기록으로">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    <button id="btn-edit-cancel" class="icon-btn" aria-label="그만하기">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
-    <div class="title" id="detail-title"></div>
+    <div class="title" id="edit-title">사진 정리</div>
     <div class="icon-btn ghost-space"></div>
   </header>
-  <div class="review-img-wrap"><img id="detail-img" alt="저장된 사진"></div>
-  <div class="detail-meta" id="detail-meta"></div>
+  <div class="edit-stage" id="edit-stage">
+    <div class="edit-box" id="edit-box">
+      <img id="edit-img" alt="고른 사진">
+      <div class="handle" data-k="ls" aria-label="어깨 점"><span>어깨</span></div>
+      <div class="handle" data-k="rs" aria-label="어깨 점"><span>어깨</span></div>
+      <div class="handle hip" data-k="hip" aria-label="골반 가운데 점"><span>골반</span></div>
+      <svg id="edit-lines" class="edit-lines" aria-hidden="true"></svg>
+    </div>
+    <canvas id="edit-preview" class="edit-preview" width="150" height="200" aria-label="정렬 미리보기"></canvas>
+    <div id="edit-status" class="chip edit-status hidden"></div>
+  </div>
+  <div class="edit-hint">점이 어긋나면 끌어서 양쪽 어깨 끝, 골반 가운데(허리띠 높이)에 맞춰 주세요</div>
+  <div class="seg" id="edit-pose">
+    <button data-pose="front">정면</button>
+    <button data-pose="side">측면</button>
+    <button data-pose="back">후면</button>
+  </div>
+  <div class="opts">
+    <div class="opt-row">
+      <label for="edit-date">촬영 시각</label>
+      <input id="edit-date" type="datetime-local" class="dt-input">
+    </div>
+    <div class="opt-row">
+      <label for="edit-stamp">날짜 스탬프 넣기 (이미 찍혀 있으면 끄기)</label>
+      <input id="edit-stamp" type="checkbox" checked>
+    </div>
+    <div class="opt-row">
+      <label for="edit-weight">체중</label>
+      <div class="weight-box"><input id="edit-weight" type="number" inputmode="decimal" step="0.1" placeholder="비워도 됨"><span>kg</span></div>
+    </div>
+    <div class="opt-row">
+      <span>컨디션</span>
+      <div class="tags" id="edit-tags">
+        <button data-tag="공복">공복</button>
+        <button data-tag="운동 후">운동 후</button>
+        <button data-tag="식후">식후</button>
+      </div>
+    </div>
+  </div>
   <footer class="btn-row">
-    <button id="btn-del" class="btn">삭제</button>
-    <button id="btn-ghost-this" class="btn">겹쳐보기 기준</button>
-    <button id="btn-share" class="btn primary">사진 앱에 저장</button>
+    <button id="btn-edit-skip" class="btn">건너뛰기</button>
+    <button id="btn-edit-save" class="btn primary">저장</button>
   </footer>
 </section>
+
+<!-- 사진 보기 -->
+<section id="screen-view" class="screen">
+  <header class="topbar">
+    <button id="btn-view-back" class="icon-btn" aria-label="홈으로">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <div class="title" id="view-title"></div>
+    <button id="btn-view-del" class="icon-btn" aria-label="삭제">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>
+    </button>
+  </header>
+  <div class="review-img-wrap"><img id="view-img" alt="정렬된 사진"></div>
+  <div class="detail-meta" id="view-meta"></div>
+  <footer class="btn-row">
+    <button id="btn-view-edit" class="btn">위치 수정</button>
+    <button id="btn-view-ghost" class="btn">겹쳐보기 기준</button>
+    <button id="btn-view-share" class="btn primary">사진 앱 저장</button>
+  </footer>
+</section>
+
+<!-- 비교 -->
+<section id="screen-compare" class="screen">
+  <header class="topbar">
+    <button id="btn-cmp-back" class="icon-btn" aria-label="홈으로">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <div class="title">비교</div>
+    <button id="btn-cmp-share" class="icon-btn" aria-label="비교 사진 저장">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 14v5h14v-5"/></svg>
+    </button>
+  </header>
+  <div class="seg" id="cmp-pose">
+    <button data-pose="front">정면</button>
+    <button data-pose="side">측면</button>
+    <button data-pose="back">후면</button>
+  </div>
+  <div class="cmp-picks">
+    <label class="cmp-pick"><span>이전</span><select id="cmp-a"></select></label>
+    <label class="cmp-pick after"><span>이후</span><select id="cmp-b"></select></label>
+  </div>
+  <div class="cmp-stage" id="cmp-stage">
+    <div class="cmp-box" id="cmp-box">
+      <canvas id="cmp-ca" width="1080" height="1440"></canvas>
+      <canvas id="cmp-cb" width="1080" height="1440"></canvas>
+      <div class="cmp-div" id="cmp-div"><span></span></div>
+      <div class="cmp-tag a" id="cmp-ta"></div>
+      <div class="cmp-tag b" id="cmp-tb"></div>
+    </div>
+    <div id="cmp-empty" class="empty hidden">같은 포즈 사진이 2장 이상 있어야 비교할 수 있어요.</div>
+  </div>
+  <div class="seg small2" id="cmp-mode">
+    <button data-mode="slide" class="on">밀어서 비교</button>
+    <button data-mode="side">나란히</button>
+  </div>
+</section>
+
+<div id="busy" class="busy hidden"><div class="busy-card"><div class="spinner"></div><div id="busy-text">자세 인식 준비 중</div></div></div>
 
 <!-- 설정 -->
 <div id="sheet" class="sheet hidden" role="dialog" aria-label="설정">
@@ -202,6 +313,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="vendor/piexif.js"></script>
-<script src="js/app.js?v=5"></script>
+<script src="js/app.js?v=6"></script>
 </body>
 </html>
