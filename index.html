@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/app.css?v=8">
+<link rel="stylesheet" href="css/app.css?v=9">
 </head>
 <body>
 
@@ -119,11 +119,11 @@
     </button>
   </header>
   <div class="home-actions">
-    <label class="act primary" for="in-camera">
+    <label class="act primary" for="in-camera" id="lb-camera">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
       찍기
     </label>
-    <label class="act" for="in-library">
+    <label class="act" for="in-library" id="lb-library">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M5 17l5-5 4 4 2-2 3 3"/></svg>
       사진 추가
     </label>
@@ -164,7 +164,7 @@
     <canvas id="edit-preview" class="edit-preview" width="150" height="200" aria-label="정렬 미리보기"></canvas>
     <div id="edit-status" class="chip edit-status hidden"></div>
   </div>
-  <div class="edit-hint">점이 어긋나면 끌어서 양쪽 어깨 끝, 골반 가운데(허리띠 높이)에 맞춰 주세요</div>
+  <div class="edit-hint" id="edit-hint">점이 어긋나면 끌어서 양쪽 어깨 끝, 골반 가운데(허리띠 높이)에 맞춰 주세요</div>
   <div class="seg" id="edit-pose">
     <button data-pose="front">정면</button>
     <button data-pose="side">측면</button>
@@ -248,13 +248,31 @@
     </div>
     <div id="cmp-empty" class="empty hidden">같은 포즈 사진이 2장 이상 있어야 비교할 수 있어요.</div>
   </div>
-  <div class="seg small2" id="cmp-mode">
-    <button data-mode="slide" class="on">밀어서 비교</button>
+  <div class="cmp-ctrl hidden" id="ctrl-overlay">
+    <label for="ov-op" class="muted nowrap">이후 사진 진하기</label>
+    <input id="ov-op" type="range" min="0" max="100" value="50">
+    <button id="btn-fit" class="pill-btn">미세 조정</button>
+  </div>
+  <div class="cmp-ctrl hidden" id="ctrl-fit">
+    <span class="muted">이후 사진을 끌어서 옮기고, 두 손가락으로 크기 조절</span>
+    <button id="btn-fit-reset" class="pill-btn">처음으로</button>
+    <button id="btn-fit-save" class="pill-btn on">저장</button>
+  </div>
+  <div class="cmp-ctrl hidden" id="ctrl-tl">
+    <button id="btn-tl-play" class="pill-btn on">재생</button>
+    <label for="tl-speed" class="muted nowrap">속도</label>
+    <select id="tl-speed"><option value="1000">느리게</option><option value="500" selected>보통</option><option value="250">빠르게</option></select>
+    <button id="btn-tl-save" class="pill-btn">영상 저장</button>
+  </div>
+  <div class="seg small4" id="cmp-mode">
+    <button data-mode="slide" class="on">밀어서</button>
     <button data-mode="side">나란히</button>
+    <button data-mode="overlay">겹치기</button>
+    <button data-mode="tl">타임랩스</button>
   </div>
 </section>
 
-<div id="busy" class="busy hidden"><div class="busy-card"><div class="spinner"></div><div id="busy-text">자세 인식 준비 중</div></div></div>
+<div id="busy" class="busy hidden"><div class="busy-card"><div class="spinner"></div><div id="busy-text">자세 인식 준비 중</div><div id="busy-sub" class="busy-sub hidden"></div><button id="busy-cancel" class="text-btn hidden">취소</button></div></div>
 
 <!-- 설정 -->
 <div id="sheet" class="sheet hidden" role="dialog" aria-label="설정">
@@ -313,6 +331,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="vendor/piexif.js"></script>
-<script src="js/app.js?v=8"></script>
+<script src="js/app.js?v=9"></script>
 </body>
 </html>

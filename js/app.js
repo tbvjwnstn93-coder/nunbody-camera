@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v8 (12.08)';
+  const APP_VERSION = 'v9 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -104,8 +104,8 @@
   }
   // 예전 방식(Blob)으로 저장된 사진을 바이트 방식으로 옮기기
   async function migrateBlobs() {
-    if (localStorage.getItem('nb.migrated2')) return;
     try {
+      if (localStorage.getItem('nb.migrated2')) throw 0;
       const d = await db();
       const ids = await new Promise((res, rej) => {
         const r = d.transaction('photos').objectStore('photos').getAllKeys();
@@ -121,6 +121,21 @@
         } catch (e) { rec.broken = true; delete rec.original; delete rec.stamped; await dbPut(rec).catch(() => {}); }
       }
       localStorage.setItem('nb.migrated2', '1');
+    } catch (e) {}
+    try {
+      if (localStorage.getItem('nb.migrated3')) return;
+      const d = await db();
+      const ids = await new Promise((res, rej) => {
+        const r = d.transaction('photos').objectStore('photos').getAllKeys();
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+      });
+      for (const id of ids) {
+        const rec = await dbGet(id);
+        if (!rec || !rec.points || rec.ptsV === 2) continue;
+        if (rec.pose === 'side') rec.points.ls = [(rec.points.ls[0] + rec.points.rs[0]) / 2, (rec.points.ls[1] + rec.points.rs[1]) / 2];
+        rec.ptsV = 2; await dbPut(rec);
+      }
+      localStorage.setItem('nb.migrated3', '1');
     } catch (e) {}
   }
 
@@ -680,10 +695,13 @@
 
   // ---------- 자세 인식(MediaPipe Pose, 폰 안에서 실행) ----------
   let poseP = null, poseChain = Promise.resolve();
-  function busy(on, text) {
+  function busy(on, text, sub, cancellable) {
     $('busy').classList.toggle('hidden', !on);
     if (text) $('busy-text').textContent = text;
+    $('busy-sub').textContent = sub || ''; $('busy-sub').classList.toggle('hidden', !sub);
+    $('busy-cancel').classList.toggle('hidden', !cancellable);
   }
+  $('busy-cancel').addEventListener('click', () => busy(false));
   function getPose() {
     if (poseP) return poseP;
     poseP = new Promise((res, rej) => {
@@ -724,8 +742,14 @@
     const torso = Math.hypot((sm[0] - hip[0]) * w, (sm[1] - hip[1]) * h);
     let pose = sw / Math.max(1, torso) < 0.55 ? 'side' : 'front';
     if (pose === 'front' && (L[0].visibility || 0) < 0.3) pose = 'back';
-    return { points: { ls, rs, hip }, pose };
+    // 측면은 안 보이는 쪽 어깨, 골반이 추측값이라 보이는 쪽만 쓴다
+    const vis = (i) => L[i].visibility || 0;
+    const leftNear = vis(11) + vis(23) >= vis(12) + vis(24);
+    const near = { sh: leftNear ? [L[11].x, L[11].y] : [L[12].x, L[12].y], hip: leftNear ? [L[23].x, L[23].y] : [L[24].x, L[24].y] };
+    return { points: { ls, rs, hip }, pose, side: { ls: near.sh, rs: rs, hip: near.hip } };
   }
+  // 포즈에 맞는 점 고르기(측면이면 보이는 쪽)
+  function pickPoints(r, pose) { return pose === 'side' && r.side ? r.side : r.points; }
   function defaultPoints() { return { ls: [0.6, 0.35], rs: [0.4, 0.35], hip: [0.5, 0.62] }; }
 
   // ---------- 정렬 ----------
@@ -733,7 +757,7 @@
   const AW = 1080, AH = 1440, SY = 0.27, HY = 0.61, MAX_ROT = 8 * Math.PI / 180;
   function alignParams(pts, w, h, pose) {
     const ls = [pts.ls[0] * w, pts.ls[1] * h], rs = [pts.rs[0] * w, pts.rs[1] * h], hp = [pts.hip[0] * w, pts.hip[1] * h];
-    const sm = [(ls[0] + rs[0]) / 2, (ls[1] + rs[1]) / 2];
+    const sm = pose === 'side' ? ls : [(ls[0] + rs[0]) / 2, (ls[1] + rs[1]) / 2];
     const torso = Math.max(10, Math.hypot(sm[0] - hp[0], sm[1] - hp[1]));
     const s = (HY - SY) * AH / torso;
     let ang = 0;
@@ -746,14 +770,18 @@
     const C = [(sm[0] + hp[0]) / 2, (sm[1] + hp[1]) / 2];
     return { s, ang, C };
   }
-  function drawAligned(ctx, img, w, h, pts, pose, ox, oy, scale) {
+  function drawAligned(ctx, img, w, h, rec, ox, oy, scale) {
     // ox, oy, scale: 출력 위치와 배율(미리보기용). 기본 1080x1440 전체.
+    // rec.adjust: 비교 화면에서 손으로 미세 조정한 값(이동 dx, dy는 틀 대비 비율, ds는 배율)
+    const pts = rec.points, pose = rec.pose, adj = rec.adjust || { dx: 0, dy: 0, ds: 1 };
     const { s, ang, C } = alignParams(pts, w, h, pose);
     ctx.save();
     ctx.fillStyle = '#111111'; ctx.fillRect(ox, oy, AW * scale, AH * scale);
     ctx.beginPath(); ctx.rect(ox, oy, AW * scale, AH * scale); ctx.clip();
     ctx.translate(ox + AW / 2 * scale, oy + (SY + HY) / 2 * AH * scale);
     ctx.scale(scale, scale);
+    ctx.translate(adj.dx * AW, adj.dy * AH);
+    ctx.scale(adj.ds, adj.ds);
     ctx.rotate(-ang);
     ctx.scale(s, s);
     ctx.translate(-C[0], -C[1]);
@@ -763,12 +791,12 @@
   }
   function alignedCanvas(img, w, h, rec) {
     const c = document.createElement('canvas'); c.width = AW; c.height = AH;
-    drawAligned(c.getContext('2d'), img, w, h, rec.points, rec.pose, 0, 0, 1);
+    drawAligned(c.getContext('2d'), img, w, h, rec, 0, 0, 1);
     return c;
   }
   function alignedThumb(img, w, h, rec) {
     const c = document.createElement('canvas'); c.width = 240; c.height = 320;
-    drawAligned(c.getContext('2d'), img, w, h, rec.points, rec.pose, 0, 0, 240 / AW);
+    drawAligned(c.getContext('2d'), img, w, h, rec, 0, 0, 240 / AW);
     return c.toDataURL('image/jpeg', 0.75);
   }
   // 저장된 원본을 이미지로 (최근 것 몇 장은 기억)
@@ -825,47 +853,53 @@
   // ---------- 정렬 확인, 수정 화면 ----------
   let queue = [], qi = 0, editRec = null, editImg = null, editIsNew = true, editFrom = 'screen-home';
   const TAG_FROM_CODE = { fasted: '공복', post_workout: '운동 후', after_meal: '식후' };
-  // 첫 장만 바로 처리해서 보여주고, 나머지는 한 장씩 미리 처리한다
-  let qFiles = [], qProc = [];
-  function procAt(i) {
-    if (!qFiles[i]) return Promise.resolve(null);
-    if (!qProc[i]) qProc[i] = fileToStored(qFiles[i]).catch(() => null);
-    return qProc[i];
-  }
+  // 고른 사진을 전부 먼저 처리(줄이기 + 자세 인식)하고, 정리 화면은 기다림 없이 넘긴다
+  let qItems = [], qURL = null;
   async function startImport(files) {
-    if (!files.length) return;
-    qFiles = files; qProc = []; queue = files; qi = 0;
-    busy(true, files.length > 1 ? `사진 불러오는 중 (${files.length}장)` : '사진 불러오는 중');
-    try {
-      const posePrep = getPose().catch(() => null);
-      await procAt(0);
-      busy(true, '자세 인식 준비 중');
-      await posePrep;
-    } finally { busy(false); }
+    if (!files.length) { busy(false); return; }
+    qItems = []; qi = 0;
+    const n = files.length;
+    busy(true, '자세 인식 준비 중');
+    await getPose().catch(() => null);
+    for (let i = 0; i < n; i++) {
+      busy(true, `사진 처리 중 ${i + 1}/${n}`);
+      try {
+        const q = await fileToStored(files[i]);
+        const L = await detectPose(q.canvas).catch(() => null);
+        q.auto = pointsFromLandmarks(L, q.w, q.h);
+        q.canvas.width = q.canvas.height = 0; q.canvas = null; // 메모리 비우기
+        qItems.push(q);
+      } catch (e) {}
+    }
+    busy(false);
+    if (!qItems.length) { toast('사진을 열 수 없어요'); return; }
+    if (qItems.length < n) toast(`${n - qItems.length}장은 열 수 없어서 뺐어요`, 2200);
     editFrom = 'screen-home';
     openQueueItem();
   }
   async function openQueueItem() {
-    if (qi >= qFiles.length) { queue = []; qFiles = []; qProc = []; show('screen-home'); renderHome(); return; }
-    let q = qProc[qi] ? await qProc[qi] : null;
-    if (!q) {
-      busy(true, `사진 불러오는 중 ${qi + 1}/${qFiles.length}`);
-      try { q = await procAt(qi); } finally { busy(false); }
-    }
-    if (!q) { toast('이 사진은 열 수 없어서 건너뛰었어요', 2000); qi += 1; return openQueueItem(); }
-    procAt(qi + 1); // 다음 장 미리 처리
-    if (qi > 0) qProc[qi - 1] = null; // 지난 장은 메모리에서 비우기
+    if (qi >= qItems.length) { qItems = []; show('screen-home'); renderHome(); return; }
+    const q = qItems[qi];
+    if (qURL) URL.revokeObjectURL(qURL);
+    qURL = URL.createObjectURL(q.blob);
+    const im = new Image(); im.src = qURL;
+    try { await im.decode(); } catch (e) { qi += 1; return openQueueItem(); }
     editIsNew = true;
     const m = q.meta || {};
+    const pose = m.pose || (q.auto ? q.auto.pose : 'front');
     editRec = {
       id: 'p_' + q.date.getTime() + '_' + Math.random().toString(36).slice(2, 6),
-      takenAt: q.date, pose: m.pose || 'front', tag: TAG_FROM_CODE[m.tag] || null,
-      weight: m.weight || null, points: null, original: q.blob, _metaPose: !!m.pose
+      takenAt: q.date, pose, tag: TAG_FROM_CODE[m.tag] || null,
+      weight: m.weight || null, original: q.blob, auto: q.auto,
+      points: q.auto ? JSON.parse(JSON.stringify(pickPoints(q.auto, pose))) : defaultPoints()
     };
-    editImg = { img: q.canvas, w: q.w, h: q.h };
-    $('edit-title').textContent = qFiles.length > 1 ? `사진 정리 ${qi + 1}/${qFiles.length}` : '사진 정리';
-    $('btn-edit-skip').textContent = qFiles.length > 1 ? '건너뛰기' : '취소';
-    await showEdit(true);
+    editImg = { img: im, w: q.w, h: q.h };
+    $('edit-title').textContent = qItems.length > 1 ? `사진 정리 ${qi + 1}/${qItems.length}` : '사진 정리';
+    $('btn-edit-skip').textContent = qItems.length > 1 ? '건너뛰기' : '취소';
+    await showEdit(false);
+    const st = $('edit-status');
+    st.textContent = q.auto ? '자동으로 맞췄어요' : '몸을 못 찾았어요. 점을 직접 옮겨 주세요';
+    st.classList.remove('hidden'); setTimeout(() => st.classList.add('hidden'), 2200);
   }
   async function openEditExisting(rec) {
     editIsNew = false; editFrom = 'screen-view';
@@ -885,8 +919,9 @@
       const L = await detectPose(editImg.img).catch(() => null);
       const r = pointsFromLandmarks(L, editImg.w, editImg.h);
       if (r) {
-        editRec.points = r.points;
-        if (editIsNew && !editRec._metaPose) editRec.pose = r.pose;
+        editRec.auto = r;
+        editRec.pose = editIsNew ? r.pose : editRec.pose;
+        editRec.points = pickPoints(r, editRec.pose);
         st.textContent = '자동으로 맞췄어요';
       } else {
         editRec.points = editRec.points || defaultPoints();
@@ -915,21 +950,26 @@
   }
   function renderHandles() {
     const p = editRec.points; if (!p) return;
+    const side = editRec.pose === 'side';
     document.querySelectorAll('#edit-box .handle').forEach((hd) => {
       const v = p[hd.dataset.k]; hd.style.left = (v[0] * 100) + '%'; hd.style.top = (v[1] * 100) + '%';
+      hd.classList.toggle('hidden', side && hd.dataset.k === 'rs');
     });
     const box = $('edit-box'), W = box.clientWidth, H = box.clientHeight;
-    const sm = [(p.ls[0] + p.rs[0]) / 2 * W, (p.ls[1] + p.rs[1]) / 2 * H];
+    const sm = side ? [p.ls[0] * W, p.ls[1] * H] : [(p.ls[0] + p.rs[0]) / 2 * W, (p.ls[1] + p.rs[1]) / 2 * H];
     $('edit-lines').innerHTML =
-      `<line x1="${p.ls[0] * W}" y1="${p.ls[1] * H}" x2="${p.rs[0] * W}" y2="${p.rs[1] * H}" stroke="#FF7A1A" stroke-width="2"/>` +
+      (side ? '' : `<line x1="${p.ls[0] * W}" y1="${p.ls[1] * H}" x2="${p.rs[0] * W}" y2="${p.rs[1] * H}" stroke="#FF7A1A" stroke-width="2"/>`) +
       `<line x1="${sm[0]}" y1="${sm[1]}" x2="${p.hip[0] * W}" y2="${p.hip[1] * H}" stroke="#7FD8FF" stroke-width="2" stroke-dasharray="5 4"/>`;
+    $('edit-hint').textContent = side
+      ? '측면은 보이는 쪽 어깨 끝과 골반(허리띠 높이)에 점을 맞춰 주세요'
+      : '점이 어긋나면 끌어서 양쪽 어깨 끝, 골반 가운데(허리띠 높이)에 맞춰 주세요';
   }
   let previewRAF = 0;
   function renderEditPreview() {
     cancelAnimationFrame(previewRAF);
     previewRAF = requestAnimationFrame(() => {
       const c = $('edit-preview'), x = c.getContext('2d');
-      drawAligned(x, editImg.img, editImg.w, editImg.h, editRec.points, editRec.pose, 0, 0, c.width / AW);
+      drawAligned(x, editImg.img, editImg.w, editImg.h, editRec, 0, 0, c.width / AW);
       x.strokeStyle = 'rgba(127,216,255,.9)'; x.lineWidth = 1; x.setLineDash([4, 3]);
       [SY, HY].forEach((y) => { x.beginPath(); x.moveTo(0, y * c.height); x.lineTo(c.width, y * c.height); x.stroke(); });
       x.setLineDash([]);
@@ -950,7 +990,12 @@
   $('edit-box').addEventListener('pointerup', endH);
   $('edit-box').addEventListener('pointercancel', endH);
   document.querySelectorAll('#edit-pose button').forEach((b) => b.addEventListener('click', () => {
-    editRec.pose = b.dataset.pose; fillEditFields(); renderEditPreview();
+    const was = editRec.pose; editRec.pose = b.dataset.pose;
+    if ((was === 'side') !== (editRec.pose === 'side')) {
+      if (editRec.auto) editRec.points = JSON.parse(JSON.stringify(pickPoints(editRec.auto, editRec.pose)));
+      else if (editRec.pose !== 'side') editRec.points.rs = [Math.max(0, editRec.points.ls[0] - 0.15), editRec.points.ls[1]];
+    }
+    fillEditFields(); renderHandles(); renderEditPreview();
   }));
   document.querySelectorAll('#edit-tags button').forEach((b) => b.addEventListener('click', () => {
     editRec.tag = editRec.tag === b.dataset.tag ? null : b.dataset.tag; fillEditFields();
@@ -973,7 +1018,7 @@
       const base = editIsNew ? {} : (await dbGet(editRec.id)) || {};
       const stored = Object.assign(base, {
         id: editRec.id, takenAt: editRec.takenAt.toISOString(), pose: editRec.pose, tag: editRec.tag,
-        weight: editRec.weight, points: editRec.points, thumb, noStamp: !!editRec.noStamp
+        weight: editRec.weight, points: editRec.points, thumb, noStamp: !!editRec.noStamp, ptsV: 2
       });
       if (editIsNew) Object.assign(stored, await blobToBin(editRec.original));
       delete stored.original; delete stored.stamped;
@@ -988,7 +1033,7 @@
     if (editIsNew) { qi += 1; openQueueItem(); } else openView(editRec.id);
   });
   $('btn-edit-cancel').addEventListener('click', () => {
-    if (editIsNew) { queue = []; qFiles = []; qProc = []; show('screen-home'); renderHome(); } else openView(editRec.id);
+    if (editIsNew) { qItems = []; show('screen-home'); renderHome(); } else openView(editRec.id);
   });
 
   // ---------- 홈 ----------
@@ -1002,25 +1047,25 @@
       e.style.whiteSpace = 'pre-line';
       box.appendChild(e); return;
     }
-    const byDay = new Map();
+    // 월별로 묶어서 3열 격자
+    const byMonth = new Map();
     list.forEach((r) => {
-      const d = new Date(r.takenAt), k = `${fmtDate(d)} ${DAYS[d.getDay()]}요일`;
-      if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(r);
+      const d = new Date(r.takenAt), k = `${d.getFullYear()}년 ${d.getMonth() + 1}월`;
+      if (!byMonth.has(k)) byMonth.set(k, []); byMonth.get(k).push(r);
     });
-    byDay.forEach((items, k) => {
-      const sec = document.createElement('div'); sec.className = 'rec-day';
-      const h = document.createElement('h3'); h.textContent = k; sec.appendChild(h);
-      const grid = document.createElement('div'); grid.className = 'rec-grid';
+    byMonth.forEach((items, k) => {
+      const h = document.createElement('h3'); h.className = 'rec-month'; h.textContent = k; box.appendChild(h);
+      const grid = document.createElement('div'); grid.className = 'rec-grid month';
       items.forEach((r) => {
         const b = document.createElement('button'); b.className = 'rec-item' + (r.points ? '' : ' unaligned');
         b.style.backgroundImage = `url(${r.thumb})`;
         const d = new Date(r.takenAt);
         b.setAttribute('aria-label', `${fmtShort(d)} ${fmtTime(d)} ${POSE_KO[r.pose]}`);
-        const i = document.createElement('i'); i.textContent = `${POSE_KO[r.pose]} ${fmtTime(d)}`; b.appendChild(i);
+        const i = document.createElement('i'); i.textContent = `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${POSE_KO[r.pose]}`; b.appendChild(i);
         b.addEventListener('click', () => openView(r.id));
         grid.appendChild(b);
       });
-      sec.appendChild(grid); box.appendChild(sec);
+      box.appendChild(grid);
     });
   }
   document.querySelectorAll('#home-seg button').forEach((b) => b.addEventListener('click', () => {
@@ -1028,10 +1073,17 @@
     document.querySelectorAll('#home-seg button').forEach((x) => x.classList.toggle('on', x === b));
     renderHome();
   }));
-  ['in-camera', 'in-library'].forEach((id) => $(id).addEventListener('change', (e) => {
-    const files = [...e.target.files]; e.target.value = '';
-    startImport(files);
+  // 사진을 고르고 체크를 누른 뒤, 아이폰이 사진을 넘겨줄 때까지 로딩 표시
+  ['lb-camera', 'lb-library'].forEach((id) => $(id).addEventListener('click', () => {
+    setTimeout(() => busy(true, '사진 받는 중', '아이폰이 사진을 준비하고 있어요. 사진이 많거나 iCloud에 있으면 조금 걸려요.', true), 400);
   }));
+  ['in-camera', 'in-library'].forEach((id) => {
+    $(id).addEventListener('change', (e) => {
+      const files = [...e.target.files]; e.target.value = '';
+      startImport(files);
+    });
+    $(id).addEventListener('cancel', () => busy(false));
+  });
   $('btn-records').addEventListener('click', () => { stopCamera(); show('screen-home'); renderHome(); });
   let motionInited = false;
   $('btn-live').addEventListener('click', () => {
@@ -1048,8 +1100,8 @@
     if (!r.points) {
       const L = await detectPose(im.img).catch(() => null);
       const p = pointsFromLandmarks(L, im.w, im.h);
-      r.points = p ? p.points : defaultPoints();
-      rec.points = r.points;
+      r.points = p ? pickPoints(p, r.pose) : defaultPoints();
+      rec.points = r.points; rec.ptsV = 2;
       rec.thumb = alignedThumb(im.img, im.w, im.h, r);
       await dbPut(rec);
     }
@@ -1098,7 +1150,8 @@
   });
 
   // ---------- 비교 ----------
-  let cmpPose = 'front', cmpList = [], cmpMode = 'slide', cmpPos = 0.5, cmpA = null, cmpB = null;
+  let cmpPose = 'front', cmpList = [], cmpMode = 'slide', cmpPos = 0.5, cmpA = null, cmpB = null, cmpBImg = null;
+  let fitting = false, fitAdj = null, ovOp = 0.5;
   async function openCompare() {
     const all = await dbList().catch(() => []);
     const counts = {}; all.forEach((r) => { counts[r.pose] = (counts[r.pose] || 0) + 1; });
@@ -1107,6 +1160,7 @@
     await loadCompareList();
   }
   async function loadCompareList() {
+    stopTL(); setFitting(false);
     document.querySelectorAll('#cmp-pose button').forEach((b) => b.classList.toggle('on', b.dataset.pose === cmpPose));
     cmpList = (await dbList().catch(() => [])).filter((r) => r.pose === cmpPose).reverse(); // 오래된 순
     const ok = cmpList.length >= 2;
@@ -1118,9 +1172,19 @@
         o.value = r.id; o.textContent = `${fmtShort(d)} ${fmtTime(d)}`; sel.appendChild(o);
       });
     });
-    if (!ok) return;
+    tlFrames = null;
+    if (!ok) { renderCmpControls(); return; }
     $('cmp-a').value = cmpList[0].id; $('cmp-b').value = cmpList[cmpList.length - 1].id;
-    layoutCompare(); await drawCompare();
+    layoutCompare();
+    if (cmpMode === 'tl') await startTL(); else await drawCompare();
+  }
+  function renderCmpControls() {
+    const ok = cmpList.length >= 2;
+    $('ctrl-overlay').classList.toggle('hidden', !ok || cmpMode !== 'overlay' || fitting);
+    $('ctrl-fit').classList.toggle('hidden', !ok || !fitting);
+    $('ctrl-tl').classList.toggle('hidden', !ok || cmpMode !== 'tl');
+    document.querySelector('.cmp-picks').classList.toggle('hidden', cmpMode === 'tl');
+    $('btn-cmp-share').classList.toggle('hidden', cmpMode === 'tl');
   }
   function layoutCompare() {
     const st = $('cmp-stage'), box = $('cmp-box');
@@ -1128,19 +1192,22 @@
     const W = st.clientWidth, H = st.clientHeight;
     let w = W, h = W / ar; if (h > H) { h = H; w = H * ar; }
     box.style.width = Math.round(w) + 'px'; box.style.height = Math.round(h) + 'px';
-    box.className = 'cmp-box ' + cmpMode;
-    applyCmpPos();
+    box.className = 'cmp-box ' + cmpMode + (fitting ? ' fitting' : '');
+    applyCmpPos(); renderCmpControls();
   }
   function applyCmpPos() {
     const cb = $('cmp-cb');
+    cb.style.opacity = cmpMode === 'overlay' ? String(ovOp) : '1';
     if (cmpMode === 'slide') { cb.style.clipPath = `inset(0 0 0 ${cmpPos * 100}%)`; $('cmp-div').style.left = (cmpPos * 100) + '%'; }
-    else { cb.style.clipPath = 'none'; }
+    else cb.style.clipPath = 'none';
   }
   async function drawOne(id, canvas) {
     const rec = await dbGet(id); if (!rec) return null;
-    const im = await loadImg(rec), r = recWithDate(rec);
-    if (!r.points) { const L = await detectPose(im.img).catch(() => null); const p = pointsFromLandmarks(L, im.w, im.h); r.points = p ? p.points : defaultPoints(); }
-    drawAligned(canvas.getContext('2d'), im.img, im.w, im.h, r.points, r.pose, 0, 0, 1);
+    let im; try { im = await loadImg(rec); } catch (e) { return null; }
+    const r = recWithDate(rec);
+    if (!r.points) { const L = await detectPose(im.img).catch(() => null); const p = pointsFromLandmarks(L, im.w, im.h); r.points = p ? pickPoints(p, r.pose) : defaultPoints(); }
+    drawAligned(canvas.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 1);
+    r._im = im;
     return r;
   }
   async function drawCompare() {
@@ -1149,27 +1216,159 @@
     const lab = (r) => r ? `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}` : '';
     $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB);
   }
-  $('cmp-a').addEventListener('change', drawCompare);
-  $('cmp-b').addEventListener('change', drawCompare);
+  $('cmp-a').addEventListener('change', () => { setFitting(false); drawCompare(); });
+  $('cmp-b').addEventListener('change', () => { setFitting(false); drawCompare(); });
   document.querySelectorAll('#cmp-pose button').forEach((b) => b.addEventListener('click', () => { cmpPose = b.dataset.pose; loadCompareList(); }));
-  document.querySelectorAll('#cmp-mode button').forEach((b) => b.addEventListener('click', () => {
-    cmpMode = b.dataset.mode;
+  document.querySelectorAll('#cmp-mode button').forEach((b) => b.addEventListener('click', async () => {
+    const was = cmpMode; cmpMode = b.dataset.mode;
     document.querySelectorAll('#cmp-mode button').forEach((x) => x.classList.toggle('on', x === b));
+    setFitting(false);
+    if (was === 'tl' && cmpMode !== 'tl') { stopTL(); layoutCompare(); await drawCompare(); return; }
     layoutCompare();
+    if (cmpMode === 'tl') await startTL();
   }));
-  let cmpDrag = false;
-  const cmpMove = (e) => {
-    if (!cmpDrag || cmpMode !== 'slide') return;
-    const r = $('cmp-box').getBoundingClientRect();
-    cmpPos = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); applyCmpPos();
+  $('ov-op').addEventListener('input', (e) => { ovOp = e.target.value / 100; applyCmpPos(); });
+
+  // 미세 조정: 겹치기 상태에서 이후 사진을 끌고, 두 손가락으로 크기 조절
+  function setFitting(on) {
+    fitting = on;
+    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1 }, cmpB.adjust || {});
+    $('cmp-box').classList.toggle('fitting', on);
+    renderCmpControls();
+  }
+  let fitRAF = 0;
+  function redrawB() {
+    cancelAnimationFrame(fitRAF);
+    fitRAF = requestAnimationFrame(() => {
+      if (!cmpB || !cmpB._im) return;
+      const r = Object.assign({}, cmpB, { adjust: fitAdj });
+      drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, r, 0, 0, 1);
+    });
+  }
+  $('btn-fit').addEventListener('click', () => { if (cmpB) setFitting(true); });
+  $('btn-fit-reset').addEventListener('click', () => { fitAdj = { dx: 0, dy: 0, ds: 1 }; redrawB(); });
+  $('btn-fit-save').addEventListener('click', async () => {
+    if (!cmpB) return;
+    const rec = await dbGet(cmpB.id); if (!rec) return;
+    rec.adjust = fitAdj; cmpB.adjust = fitAdj;
+    try { rec.thumb = alignedThumb(cmpB._im.img, cmpB._im.w, cmpB._im.h, Object.assign(recWithDate(rec))); } catch (e) {}
+    await dbPut(rec);
+    setFitting(false); toast('이 사진의 위치를 저장했어요', 1600);
+  });
+
+  // 비교 화면 터치: 밀어서 비교 / 미세 조정
+  const cPts = new Map(); let cGest = null, cmpDrag = false;
+  function boxRect() { return $('cmp-box').getBoundingClientRect(); }
+  $('cmp-box').addEventListener('pointerdown', (e) => {
+    $('cmp-box').setPointerCapture(e.pointerId);
+    if (fitting) {
+      cPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const ps = [...cPts.values()];
+      cGest = { adj: Object.assign({}, fitAdj), c: centroid(ps), d: ps.length > 1 ? dist(ps[0], ps[1]) : 0, n: ps.length };
+      return;
+    }
+    if (cmpMode === 'slide') { cmpDrag = true; slideTo(e); }
+  });
+  $('cmp-box').addEventListener('pointermove', (e) => {
+    if (fitting && cPts.has(e.pointerId) && cGest) {
+      cPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const ps = [...cPts.values()]; if (ps.length !== cGest.n) return;
+      const r = boxRect(), c = centroid(ps);
+      fitAdj = Object.assign({}, cGest.adj, {
+        dx: cGest.adj.dx + (c.x - cGest.c.x) / r.width,
+        dy: cGest.adj.dy + (c.y - cGest.c.y) / r.height,
+        ds: ps.length > 1 && cGest.d > 10 ? Math.min(1.6, Math.max(0.6, cGest.adj.ds * dist(ps[0], ps[1]) / cGest.d)) : cGest.adj.ds
+      });
+      redrawB(); return;
+    }
+    if (cmpDrag) slideTo(e);
+  });
+  const cEnd = (e) => {
+    cmpDrag = false;
+    if (cPts.delete(e.pointerId) && fitting) {
+      const ps = [...cPts.values()];
+      cGest = ps.length ? { adj: Object.assign({}, fitAdj), c: centroid(ps), d: ps.length > 1 ? dist(ps[0], ps[1]) : 0, n: ps.length } : null;
+    }
   };
-  $('cmp-box').addEventListener('pointerdown', (e) => { cmpDrag = true; $('cmp-box').setPointerCapture(e.pointerId); cmpMove(e); });
-  $('cmp-box').addEventListener('pointermove', cmpMove);
-  $('cmp-box').addEventListener('pointerup', () => { cmpDrag = false; });
-  $('cmp-box').addEventListener('pointercancel', () => { cmpDrag = false; });
+  $('cmp-box').addEventListener('pointerup', cEnd);
+  $('cmp-box').addEventListener('pointercancel', cEnd);
+  function centroid(ps) { return { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length }; }
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function slideTo(e) { const r = boxRect(); cmpPos = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); applyCmpPos(); }
   window.addEventListener('resize', () => { if ($('screen-compare').classList.contains('active')) layoutCompare(); });
+
+  // ---------- 타임랩스 ----------
+  let tlFrames = null, tlTimer = null, tlIdx = 0, tlPlaying = false, tlVideo = null;
+  async function buildTLFrames() {
+    const out = [];
+    const n = cmpList.length;
+    for (let i = 0; i < n; i++) {
+      busy(true, `타임랩스 만드는 중 ${i + 1}/${n}`);
+      const rec = await dbGet(cmpList[i].id); if (!rec) continue;
+      let im; try { im = await loadImg(rec); } catch (e) { continue; }
+      const r = recWithDate(rec); if (!r.points) r.points = defaultPoints();
+      const c = document.createElement('canvas'); c.width = AW / 2; c.height = AH / 2;
+      drawAligned(c.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 0.5);
+      const st = r.noStamp ? c : drawStamp(c, r);
+      const blob = await new Promise((res) => st.toBlob(res, 'image/jpeg', 0.85));
+      const fim = new Image(); fim.src = URL.createObjectURL(blob); await fim.decode();
+      out.push({ img: fim, label: `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}` });
+    }
+    busy(false);
+    return out;
+  }
+  function drawTLFrame() {
+    if (!tlFrames || !tlFrames.length) return;
+    const f = tlFrames[tlIdx % tlFrames.length];
+    const x = $('cmp-ca').getContext('2d');
+    x.drawImage(f.img, 0, 0, AW, AH);
+    $('cmp-ta').textContent = `${f.label} (${(tlIdx % tlFrames.length) + 1}/${tlFrames.length})`;
+  }
+  async function startTL() {
+    if (cmpList.length < 2) return;
+    if (!tlFrames) tlFrames = await buildTLFrames();
+    tlIdx = 0; drawTLFrame(); playTL(true);
+  }
+  function playTL(on) {
+    clearInterval(tlTimer); tlPlaying = on;
+    $('btn-tl-play').textContent = on ? '일시정지' : '재생';
+    if (on) tlTimer = setInterval(() => { tlIdx += 1; drawTLFrame(); }, +$('tl-speed').value);
+  }
+  function stopTL() { clearInterval(tlTimer); tlPlaying = false; }
+  $('btn-tl-play').addEventListener('click', () => playTL(!tlPlaying));
+  $('tl-speed').addEventListener('change', () => { if (tlPlaying) playTL(true); });
+  // 영상 저장: 한 바퀴를 녹화한 뒤, 버튼을 한 번 더 누르면 사진 앱에 저장
+  $('btn-tl-save').addEventListener('click', async () => {
+    if (tlVideo) {
+      const f = tlVideo; tlVideo = null; $('btn-tl-save').textContent = '영상 저장';
+      shareFiles([f]).then((r) => { if (r === 'failed') toast('영상 저장에 실패했어요'); });
+      return;
+    }
+    const cv = $('cmp-ca');
+    if (!cv.captureStream || typeof MediaRecorder === 'undefined') { toast('이 폰에서는 영상 저장을 지원하지 않아요', 2400); return; }
+    const type = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    if (!type) { toast('이 폰에서는 영상 저장을 지원하지 않아요', 2400); return; }
+    const rec = new MediaRecorder(cv.captureStream(30), { mimeType: type });
+    const chunks = []; rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const done = new Promise((res) => { rec.onstop = res; });
+    busy(true, '영상 만드는 중');
+    playTL(false); tlIdx = 0; drawTLFrame();
+    rec.start();
+    const ms = +$('tl-speed').value;
+    for (let i = 1; i <= tlFrames.length; i++) {
+      await new Promise((r) => setTimeout(r, ms));
+      tlIdx = i % tlFrames.length; if (i < tlFrames.length) drawTLFrame();
+    }
+    rec.stop(); await done; busy(false);
+    const ext = type.includes('mp4') ? 'mp4' : 'webm';
+    tlVideo = new File([new Blob(chunks, { type: type.split(';')[0] })], `nunbody_timelapse_${cmpPose}.${ext}`, { type: type.split(';')[0] });
+    $('btn-tl-save').textContent = '저장하기';
+    toast('영상이 준비됐어요. 저장하기를 눌러 주세요', 2600);
+    playTL(true);
+  });
+
   $('btn-compare').addEventListener('click', openCompare);
-  $('btn-cmp-back').addEventListener('click', () => { show('screen-home'); renderHome(); });
+  $('btn-cmp-back').addEventListener('click', () => { stopTL(); setFitting(false); show('screen-home'); renderHome(); });
   // 나란히 합친 사진에 각각 날짜를 찍어 저장
   $('btn-cmp-share').addEventListener('click', () => {
     if (!cmpA || !cmpB) return;
@@ -1191,7 +1390,7 @@
       const im = await loadImg(rec);
       const L = await detectPose(im.img); const p = pointsFromLandmarks(L, im.w, im.h);
       if (!p) return;
-      rec.points = p.points; rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec));
+      rec.points = pickPoints(p, rec.pose); rec.ptsV = 2; rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec));
       await dbPut(rec);
     } catch (e) {}
   }
