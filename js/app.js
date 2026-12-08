@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v16 (12.08)';
+  const APP_VERSION = 'v17 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -20,7 +20,7 @@
     ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
     ghostId: { front: null, side: null, back: null }, lastTag: null,
     facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false,
-    refManual: { front: false, side: false, back: false }
+    refManual: { front: false, side: false, back: false }, refSig: {}
   };
   let S = loadSettings();
   function loadSettings() {
@@ -1592,6 +1592,9 @@
     if (S.refManual[pose]) return false;
     const list = (await dbList().catch(() => [])).filter((r) => r.pose === pose);
     if (!list.length) return false;
+    // 사진 목록이 지난번 계산 때와 같으면 다시 계산하지 않는다
+    const sig = list.map((r) => r.id).sort().join(',');
+    if (S.refSig && S.refSig[pose] === sig && S.ghostId[pose]) return false;
     const grids = [];
     for (let i = 0; i < list.length; i++) {
       if (showBusy) busy(true, `기준 사진 고르는 중 ${i + 1}/${list.length}`);
@@ -1611,7 +1614,8 @@
       });
     }
     if (showBusy) busy(false);
-    if (S.ghostId[pose] === bestId) return false;
+    S.refSig = S.refSig || {}; S.refSig[pose] = sig;
+    if (S.ghostId[pose] === bestId) { saveSettings(); return false; }
     S.ghostId[pose] = bestId; saveSettings();
     await refitPose(pose, showBusy);
     return true;
@@ -1849,7 +1853,7 @@
   $('opt-save-original').addEventListener('change', (e) => { S.saveOriginal = e.target.checked; saveSettings(); });
   $('opt-refauto').addEventListener('change', async (e) => {
     if (e.target.checked) {
-      POSES.forEach((p) => { S.refManual[p] = false; }); saveSettings(); closeSheet();
+      POSES.forEach((p) => { S.refManual[p] = false; }); S.refSig = {}; saveSettings(); closeSheet();
       for (const p of POSES) await chooseBestRef(p, true).catch(() => {});
       toast('가장 잘 겹치는 사진으로 기준을 골랐어요', 2200); renderHome();
     } else { POSES.forEach((p) => { S.refManual[p] = true; }); saveSettings(); }
