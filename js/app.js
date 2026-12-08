@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v17 (12.08)';
+  const APP_VERSION = 'v18 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -1860,7 +1860,16 @@
   });
   $('opt-beep').addEventListener('change', (e) => { S.beep = e.target.checked; saveSettings(); });
   $('opt-guides').addEventListener('change', (e) => { S.showGuides = e.target.checked; saveSettings(); renderGuides(); });
-  $('btn-edit-guides').addEventListener('click', () => { closeSheet(); setGuideEdit(true); });
+  // 가이드선은 촬영 화면에 있으니, 다른 화면에서 누르면 촬영 화면을 연 뒤 편집을 켠다
+  $('btn-edit-guides').addEventListener('click', () => {
+    closeSheet();
+    if (!$('screen-camera').classList.contains('active')) {
+      if (!motionInited) { motionInited = true; initMotion(); }
+      show('screen-camera'); renderPose();
+    }
+    setGuideEdit(true);
+    toast('선을 끌어서 위치를 맞추고 완료를 눌러 주세요', 2600);
+  });
 
   // ---------- 시작 ----------
   if (document.fonts && document.fonts.load) document.fonts.load('600 100px "Barlow Condensed"').catch(() => {});
