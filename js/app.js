@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v11 (12.08)';
+  const APP_VERSION = 'v12 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -1274,6 +1274,73 @@
     show('screen-home'); renderHome();
   });
 
+  // ---------- 몸 안쪽 디테일로 한 번 더 맞추기 ----------
+  // 윤곽 맞춤 뒤, 가슴선, 배꼽, 허리밴드 같은 안쪽 선(밝기 변화)이 겹치도록 조금 더 다듬는다
+  const DG_W = 180, DG_H = 240;
+  const DBOX = { x0: Math.round(0.3 * DG_W), x1: Math.round(0.7 * DG_W), y0: Math.round(0.24 * DG_H), y1: Math.round(0.66 * DG_H) };
+  const grayCache = new Map();
+  function grayOf(rec, im) {
+    if (grayCache.has(rec.id)) return grayCache.get(rec.id);
+    const k = Math.min(1, 480 / im.w), gw = Math.round(im.w * k), gh = Math.round(im.h * k);
+    const c = document.createElement('canvas'); c.width = gw; c.height = gh;
+    const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im.img, 0, 0, gw, gh);
+    const d = x.getImageData(0, 0, gw, gh).data, g = new Float32Array(gw * gh);
+    for (let i = 0; i < g.length; i++) g[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    const v = { w: gw, h: gh, data: g };
+    grayCache.set(rec.id, v); if (grayCache.size > 6) grayCache.delete(grayCache.keys().next().value);
+    return v;
+  }
+  // 정렬된 틀 안의 상자 영역(테두리 1칸 포함)을 흑백으로 뽑고, 밝기 변화량(경계선 세기)으로 바꾼다
+  function detailPatch(rec, im, adj) {
+    const g = grayOf(rec, im), m = fullMatrix(rec, im.w, im.h, adj);
+    const det = m.a * m.d - m.b * m.c; if (!det) return null;
+    const ia = m.d / det, ib = -m.b / det, ic = -m.c / det, id = m.a / det;
+    const bw = DBOX.x1 - DBOX.x0 + 2, bh = DBOX.y1 - DBOX.y0 + 2, sx = AW / DG_W, sy = AH / DG_H, kx = g.w / im.w, ky = g.h / im.h;
+    const raw = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) {
+      const oy = (DBOX.y0 - 1 + y + 0.5) * sy - m.f;
+      for (let x = 0; x < bw; x++) {
+        const ox = (DBOX.x0 - 1 + x + 0.5) * sx - m.e;
+        const px = (ia * ox + ic * oy) * kx, py = (ib * ox + id * oy) * ky;
+        const ix = px | 0, iy = py | 0;
+        raw[y * bw + x] = (ix >= 0 && iy >= 0 && ix < g.w && iy < g.h) ? g.data[iy * g.w + ix] : 0;
+      }
+    }
+    const out = new Float32Array((bw - 2) * (bh - 2));
+    let mean = 0;
+    for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) {
+      const gx = raw[y * bw + x + 1] - raw[y * bw + x - 1], gy = raw[(y + 1) * bw + x] - raw[(y - 1) * bw + x];
+      const v = Math.sqrt(gx * gx + gy * gy); out[(y - 1) * (bw - 2) + x - 1] = v; mean += v;
+    }
+    mean /= out.length;
+    let ss = 0; for (let i = 0; i < out.length; i++) { out[i] -= mean; ss += out[i] * out[i]; }
+    return { v: out, n: Math.sqrt(ss) || 1 };
+  }
+  function ncc(a, b) { let s = 0; for (let i = 0; i < a.v.length; i++) s += a.v[i] * b.v[i]; return s / (a.n * b.n); }
+  function detailAdjust(refRec, refIm, rec, im, start) {
+    try {
+      const A = detailPatch(refRec, refIm, refRec.adjust); if (!A) return start;
+      let best = Object.assign({ dx: 0, dy: 0, ds: 1, dr: 0 }, start || {});
+      const sc = (a) => { const B = detailPatch(rec, im, a); return B ? ncc(A, B) : -1; };
+      best.v = sc(best);
+      const v0 = best.v, deg = Math.PI / 180;
+      [[0.006, 3, 0.5 * deg], [0.002, 2, 0.2 * deg]].forEach(([st, rg, rs]) => {
+        const b0 = Object.assign({}, best);
+        for (let i = -rg; i <= rg; i++) for (let j = -rg; j <= rg; j++) for (let k = -1; k <= 1; k++) for (let q = -1; q <= 1; q++) {
+          const a = { dx: b0.dx + i * st, dy: b0.dy + j * st, ds: b0.ds * (1 + k * st), dr: b0.dr + q * rs };
+          const v = sc(a); if (v > best.v) best = Object.assign(a, { v });
+        }
+      });
+      if (best.v - v0 < 0.01) return start; // 나아진 게 거의 없으면 윤곽 맞춤 그대로
+      return { dx: best.dx, dy: best.dy, ds: best.ds, dr: best.dr };
+    } catch (e) { return start; }
+  }
+  // 기준 사진에 맞추기: 윤곽 → 디테일 순서
+  function fitTo(ref, refIm, r, im) {
+    const a1 = autoAdjust(ref, refIm.w, refIm.h, r, im.w, im.h);
+    return detailAdjust(ref, refIm, r, im, a1 || { dx: 0, dy: 0, ds: 1, dr: 0 }) || a1;
+  }
+
   // ---------- 비교 ----------
   let cmpPose = 'front', cmpList = [], cmpMode = 'slide', cmpPos = 0.5, cmpA = null, cmpB = null, cmpBImg = null;
   let fitting = false, fitAdj = null, ovOp = 0.5;
@@ -1354,11 +1421,11 @@
     // 이후 사진을 이전 사진의 몸 윤곽에 자동으로 맞춤(손으로 조정해 저장한 사진은 그 값을 그대로 씀)
     let auto = false;
     if (cmpA && cmpB && !cmpB.adjust && cmpA._im && cmpB._im) {
-      const adj = autoAdjust(cmpA, cmpA._im.w, cmpA._im.h, cmpB, cmpB._im.w, cmpB._im.h);
-      if (adj) { cmpB.autoAdj = adj; auto = true; drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, adj); }
+      const adj = fitTo(cmpA, cmpA._im, cmpB, cmpB._im);
+      if (adj && (adj.dx || adj.dy || adj.ds !== 1 || adj.dr)) { cmpB.autoAdj = adj; auto = true; drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, adj); }
     }
     const lab = (r) => r ? `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}` : '';
-    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB) + (auto ? ' 윤곽 맞춤' : '');
+    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB) + (auto ? ' 자동 맞춤' : '');
   }
   $('cmp-a').addEventListener('change', () => { setFitting(false); drawCompare(); });
   $('cmp-b').addEventListener('change', () => { setFitting(false); drawCompare(); });
@@ -1456,7 +1523,7 @@
       // 첫 장의 몸 윤곽에 나머지를 자동으로 맞춤
       let adj;
       if (!ref) ref = { r, im };
-      else if (!r.adjust) adj = autoAdjust(ref.r, ref.im.w, ref.im.h, r, im.w, im.h) || undefined;
+      else if (!r.adjust) adj = fitTo(ref.r, ref.im, r, im) || undefined;
       const c = document.createElement('canvas'); c.width = AW / 2; c.height = AH / 2;
       drawAligned(c.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 0.5, adj);
       const st = r.noStamp ? c : drawStamp(c, r);
