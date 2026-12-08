@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v6 (12.08)';
+  const APP_VERSION = 'v7 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -93,6 +93,35 @@
       };
       r.onerror = () => rej(r.error);
     });
+  }
+
+  // 아이폰 사파리는 IndexedDB에 넣은 Blob을 다시 꺼내 저장하면 깨지는 문제가 있어서,
+  // 사진은 ArrayBuffer(바이트)로 저장한다.
+  async function blobToBin(blob) { return { orig: await blob.arrayBuffer(), origType: blob.type || 'image/jpeg' }; }
+  function origBlob(rec) {
+    if (rec.orig) return new Blob([rec.orig], { type: rec.origType || 'image/jpeg' });
+    return rec.original || null;
+  }
+  // 예전 방식(Blob)으로 저장된 사진을 바이트 방식으로 옮기기
+  async function migrateBlobs() {
+    if (localStorage.getItem('nb.migrated2')) return;
+    try {
+      const d = await db();
+      const ids = await new Promise((res, rej) => {
+        const r = d.transaction('photos').objectStore('photos').getAllKeys();
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+      });
+      for (const id of ids) {
+        const rec = await dbGet(id);
+        if (!rec || rec.orig || !rec.original) continue;
+        try {
+          Object.assign(rec, await blobToBin(rec.original));
+          delete rec.original; delete rec.stamped;
+          await dbPut(rec);
+        } catch (e) { rec.broken = true; delete rec.original; delete rec.stamped; await dbPut(rec).catch(() => {}); }
+      }
+      localStorage.setItem('nb.migrated2', '1');
+    } catch (e) {}
   }
 
   // ---------- 날짜 도우미 ----------
@@ -277,11 +306,12 @@
       if (m) rec = await dbGet(m.id).catch(() => null);
     }
     if (pose !== S.pose) return; // 그사이 포즈가 바뀜
+    if (rec && !origBlob(rec)) rec = null;
     if (ghostURL) { URL.revokeObjectURL(ghostURL); ghostURL = null; }
     ghostRec = rec;
     const thumb = $('ghost-thumb');
     if (rec) {
-      ghostURL = URL.createObjectURL(rec.original);
+      ghostURL = URL.createObjectURL(origBlob(rec) || new Blob());
       ghost.src = ghostURL;
       const d = new Date(rec.takenAt);
       $('ghost-label').textContent = `${fmtShort(d)} ${POSE_KO[rec.pose]}${rec.tag ? ', ' + rec.tag : ''}`;
@@ -622,9 +652,9 @@
       id: rec.id, setId: rec.setId, takenAt: rec.takenAt.toISOString(), pose: rec.pose,
       tag: rec.tag, weight: rec.weight, roll: rec.roll, pitch: rec.pitch,
       brightness: rec.brightness, guides: rec.guides, ddayOn: S.ddayOn, facing: rec.facing, zoom: rec.zoom,
-      original, stamped, thumb: thumbOf(shot.canvas)
+      thumb: thumbOf(shot.canvas)
     };
-    const saveP = dbPut(stored).then(() => { alignInBackground(stored.id); });
+    const saveP = blobToBin(original).then((bin) => dbPut(Object.assign(stored, bin))).then(() => { alignInBackground(stored.id); });
     Promise.all([saveP, shareP]).then(([, r]) => {
       if (r === 'cancelled') toast('앱에는 저장했어요. 사진 앱 저장은 취소됐어요. 기록에서 다시 저장할 수 있어요.', 3200);
       else if (r === 'failed') toast('앱에는 저장했어요. 사진 앱 저장은 실패했어요.', 2800);
@@ -745,9 +775,11 @@
   const imgCache = new Map();
   async function loadImg(rec) {
     if (imgCache.has(rec.id)) return imgCache.get(rec.id);
-    const url = URL.createObjectURL(rec.original);
+    const b = origBlob(rec);
+    if (!b || rec.broken) throw new Error('원본 없음');
+    const url = URL.createObjectURL(b);
     const im = new Image(); im.src = url;
-    await im.decode();
+    try { await im.decode(); } catch (e) { URL.revokeObjectURL(url); throw e; }
     const v = { img: im, w: im.naturalWidth, h: im.naturalHeight };
     imgCache.set(rec.id, v);
     if (imgCache.size > 8) { const k = imgCache.keys().next().value; URL.revokeObjectURL(imgCache.get(k).img.src); imgCache.delete(k); }
@@ -920,18 +952,25 @@
     const [d, t] = v.split('T'); const [y, mo, da] = d.split('-').map(Number); const [hh, mm] = t.split(':').map(Number);
     editRec.takenAt = new Date(y, mo - 1, da, hh, mm);
   });
+  let savingEdit = false;
   $('btn-edit-save').addEventListener('click', async () => {
-    const thumb = alignedThumb(editImg.img, editImg.w, editImg.h, editRec);
-    const base = editIsNew ? {} : (await dbGet(editRec.id)) || {};
-    const stored = Object.assign(base, {
-      id: editRec.id, takenAt: editRec.takenAt.toISOString(), pose: editRec.pose, tag: editRec.tag,
-      weight: editRec.weight, points: editRec.points, original: editRec.original || base.original, thumb,
-      noStamp: !!editRec.noStamp
-    });
-    await dbPut(stored);
-    imgCache.delete(stored.id);
-    if (editIsNew) { toast('저장했어요', 1200); qi += 1; openQueueItem(); }
-    else { toast('위치를 고쳤어요', 1200); openView(stored.id); }
+    if (savingEdit) return;
+    savingEdit = true; $('btn-edit-save').disabled = true;
+    try {
+      const thumb = alignedThumb(editImg.img, editImg.w, editImg.h, editRec);
+      const base = editIsNew ? {} : (await dbGet(editRec.id)) || {};
+      const stored = Object.assign(base, {
+        id: editRec.id, takenAt: editRec.takenAt.toISOString(), pose: editRec.pose, tag: editRec.tag,
+        weight: editRec.weight, points: editRec.points, thumb, noStamp: !!editRec.noStamp
+      });
+      if (editIsNew) Object.assign(stored, await blobToBin(editRec.original));
+      delete stored.original; delete stored.stamped;
+      await dbPut(stored);
+      if (editIsNew) { toast('저장했어요', 1200); qi += 1; openQueueItem(); }
+      else { toast('위치를 고쳤어요', 1200); openView(stored.id); }
+    } catch (e) {
+      toast('저장하지 못했어요. 다시 눌러 주세요.', 2600);
+    } finally { savingEdit = false; $('btn-edit-save').disabled = false; }
   });
   $('btn-edit-skip').addEventListener('click', () => {
     if (editIsNew) { qi += 1; openQueueItem(); } else openView(editRec.id);
@@ -1014,13 +1053,16 @@
     if (rec.tag) parts.push(rec.tag);
     if (rec.weight) parts.push(rec.weight + 'kg');
     $('view-meta').textContent = parts.join(' / ');
-    $('view-img').removeAttribute('src');
+    $('view-img').removeAttribute('src'); $('view-img').classList.add('hidden'); viewStamped = null;
     if (!rec.points) busy(true, '자세 인식 중');
     try {
       const c = await renderStampedAligned(rec);
       viewStamped = jpegWithExif(c, Object.assign(recWithDate(rec), { setId: null }), 'aligned', 0.9);
       if (viewURL) URL.revokeObjectURL(viewURL);
       viewURL = URL.createObjectURL(viewStamped); $('view-img').src = viewURL;
+      $('view-img').classList.remove('hidden');
+    } catch (e) {
+      $('view-meta').textContent = '이 사진의 원본을 읽을 수 없어요. 삭제하고 다시 추가해 주세요.';
     } finally { busy(false); }
   }
   $('btn-view-back').addEventListener('click', () => { show('screen-home'); renderHome(); });
@@ -1175,7 +1217,7 @@
       .then((r) => r.update()).catch(() => {});
   }
   $('app-version').textContent = APP_VERSION;
-  renderTimer(); renderGuides(); renderHome();
+  renderTimer(); renderGuides(); migrateBlobs().then(renderHome);
   // 처음 열 때: 목표 날짜와 이름 입력
   function closeOnboard() { localStorage.setItem('nb.onboarded', '1'); $('onboard').classList.add('hidden'); }
   $('ob-skip').addEventListener('click', closeOnboard);
