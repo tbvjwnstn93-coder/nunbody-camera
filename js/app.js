@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v10 (12.08)';
+  const APP_VERSION = 'v11 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -834,11 +834,17 @@
     return pointMatrix(rec, w, h);
   }
   // 미세 조정(이동 dx, dy는 틀 대비 비율, ds는 배율)을 틀 중심 기준으로 덧붙이기
+  // 미세 조정: 틀 중심 기준으로 회전(dr, 라디안), 크기(ds), 이동(dx, dy)
   function withAdjust(m, adj) {
     if (!adj) return m;
-    const Tx = AW / 2, Ty = (SY + HY) / 2 * AH, k = adj.ds;
-    const ox = Tx + adj.dx * AW - k * Tx, oy = Ty + adj.dy * AH - k * Ty;
-    return { a: k * m.a, b: k * m.b, c: k * m.c, d: k * m.d, e: k * m.e + ox, f: k * m.f + oy };
+    const Tx = AW / 2, Ty = (SY + HY) / 2 * AH, k = adj.ds || 1, r = adj.dr || 0;
+    const co = k * Math.cos(r), si = k * Math.sin(r);
+    // out' = T + d + [[co,-si],[si,co]](out - T)
+    const a = co * m.a - si * m.b, b = si * m.a + co * m.b;
+    const c = co * m.c - si * m.d, d = si * m.c + co * m.d;
+    const e0 = m.e - Tx, f0 = m.f - Ty;
+    const e = Tx + adj.dx * AW + co * e0 - si * f0, f = Ty + adj.dy * AH + si * e0 + co * f0;
+    return { a, b, c, d, e, f };
   }
   function fullMatrix(rec, w, h, adjOverride) {
     return withAdjust(baseMatrix(rec, w, h), adjOverride !== undefined ? adjOverride : rec.adjust);
@@ -890,18 +896,19 @@
   function autoAdjust(refRec, rw, rh, rec, w, h) {
     const A = warpMask(refRec, rw, rh, refRec.adjust); if (!A) return null;
     if (!maskData(rec)) return null;
-    let best = { v: -1, dx: 0, dy: 0, ds: 1 };
-    const tryAdj = (dx, dy, ds) => { const B = warpMask(rec, w, h, { dx, dy, ds }); if (!B) return; const v = iou(A, B); if (v > best.v) best = { v, dx, dy, ds }; };
-    tryAdj(0, 0, 1);
-    const start = best.v;
-    [[0.02, 4], [0.007, 3], [0.0025, 3]].forEach(([st, rg]) => {
+    let best = { v: -1, dx: 0, dy: 0, ds: 1, dr: 0 };
+    const tryAdj = (dx, dy, ds, dr) => { const B = warpMask(rec, w, h, { dx, dy, ds, dr }); if (!B) return; const v = iou(A, B); if (v > best.v) best = { v, dx, dy, ds, dr }; };
+    tryAdj(0, 0, 1, 0);
+    const start = best.v, deg = Math.PI / 180;
+    // 이동, 크기, 기울기(최대 약 ±7도)를 거친 단계에서 고운 단계로 찾기
+    [[0.025, 3, 2 * deg, 3], [0.008, 2, 0.7 * deg, 2], [0.003, 2, 0.25 * deg, 2]].forEach(([st, rg, rs, rr]) => {
       const b0 = Object.assign({}, best);
-      for (let i = -rg; i <= rg; i++) for (let j = -rg; j <= rg; j++) for (let k = -2; k <= 2; k++) {
-        tryAdj(b0.dx + i * st, b0.dy + j * st, b0.ds * (1 + k * st));
+      for (let i = -rg; i <= rg; i++) for (let j = -rg; j <= rg; j++) for (let k = -1; k <= 1; k++) for (let q = -rr; q <= rr; q++) {
+        tryAdj(b0.dx + i * st, b0.dy + j * st, b0.ds * (1 + k * st), b0.dr + q * rs);
       }
     });
     if (best.v < 0.5 || best.v - start < 0.005) return null; // 몸을 못 찾았거나 이미 충분히 맞음
-    return { dx: best.dx, dy: best.dy, ds: best.ds };
+    return { dx: best.dx, dy: best.dy, ds: best.ds, dr: best.dr };
   }
   function alignedCanvas(img, w, h, rec) {
     const c = document.createElement('canvas'); c.width = AW; c.height = AH;
@@ -1369,7 +1376,7 @@
   // 미세 조정: 겹치기 상태에서 이후 사진을 끌고, 두 손가락으로 크기 조절
   function setFitting(on) {
     fitting = on;
-    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1 }, cmpB.adjust || cmpB.autoAdj || {});
+    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1, dr: 0 }, cmpB.adjust || cmpB.autoAdj || {});
     $('cmp-box').classList.toggle('fitting', on);
     renderCmpControls();
   }
@@ -1382,7 +1389,7 @@
     });
   }
   $('btn-fit').addEventListener('click', () => { if (cmpB) setFitting(true); });
-  $('btn-fit-reset').addEventListener('click', () => { fitAdj = { dx: 0, dy: 0, ds: 1 }; redrawB(); });
+  $('btn-fit-reset').addEventListener('click', () => { fitAdj = { dx: 0, dy: 0, ds: 1, dr: 0 }; redrawB(); });
   $('btn-fit-save').addEventListener('click', async () => {
     if (!cmpB) return;
     const rec = await dbGet(cmpB.id); if (!rec) return;
@@ -1400,7 +1407,7 @@
     if (fitting) {
       cPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const ps = [...cPts.values()];
-      cGest = { adj: Object.assign({}, fitAdj), c: centroid(ps), d: ps.length > 1 ? dist(ps[0], ps[1]) : 0, n: ps.length };
+      cGest = { adj: Object.assign({}, fitAdj), c: centroid(ps), d: ps.length > 1 ? dist(ps[0], ps[1]) : 0, a: ps.length > 1 ? angle(ps[0], ps[1]) : 0, n: ps.length };
       return;
     }
     if (cmpMode === 'slide') { cmpDrag = true; slideTo(e); }
@@ -1413,7 +1420,8 @@
       fitAdj = Object.assign({}, cGest.adj, {
         dx: cGest.adj.dx + (c.x - cGest.c.x) / r.width,
         dy: cGest.adj.dy + (c.y - cGest.c.y) / r.height,
-        ds: ps.length > 1 && cGest.d > 10 ? Math.min(1.6, Math.max(0.6, cGest.adj.ds * dist(ps[0], ps[1]) / cGest.d)) : cGest.adj.ds
+        ds: ps.length > 1 && cGest.d > 10 ? Math.min(1.6, Math.max(0.6, cGest.adj.ds * dist(ps[0], ps[1]) / cGest.d)) : cGest.adj.ds,
+        dr: ps.length > 1 ? Math.max(-0.35, Math.min(0.35, (cGest.adj.dr || 0) + angle(ps[0], ps[1]) - cGest.a)) : (cGest.adj.dr || 0)
       });
       redrawB(); return;
     }
@@ -1423,13 +1431,14 @@
     cmpDrag = false;
     if (cPts.delete(e.pointerId) && fitting) {
       const ps = [...cPts.values()];
-      cGest = ps.length ? { adj: Object.assign({}, fitAdj), c: centroid(ps), d: ps.length > 1 ? dist(ps[0], ps[1]) : 0, n: ps.length } : null;
+      cGest = ps.length ? { adj: Object.assign({}, fitAdj), c: centroid(ps), d: ps.length > 1 ? dist(ps[0], ps[1]) : 0, a: ps.length > 1 ? angle(ps[0], ps[1]) : 0, n: ps.length } : null;
     }
   };
   $('cmp-box').addEventListener('pointerup', cEnd);
   $('cmp-box').addEventListener('pointercancel', cEnd);
   function centroid(ps) { return { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length }; }
   function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function angle(a, b) { return Math.atan2(b.y - a.y, b.x - a.x); }
   function slideTo(e) { const r = boxRect(); cmpPos = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); applyCmpPos(); }
   window.addEventListener('resize', () => { if ($('screen-compare').classList.contains('active')) layoutCompare(); });
 
