@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v13 (12.08)';
+  const APP_VERSION = 'v14 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -762,7 +762,12 @@
     const sm = [(ls[0] + rs[0]) / 2, (ls[1] + rs[1]) / 2];
     const torso = Math.hypot((sm[0] - hip[0]) * w, (sm[1] - hip[1]) * h);
     let pose = sw / Math.max(1, torso) < 0.55 ? 'side' : 'front';
-    if (pose === 'front' && (L[0].visibility || 0) < 0.3) pose = 'back';
+    // 거울 셀카: 정면이면 몸의 왼쪽 어깨(11)가 사진 오른쪽, 후면이면 사진 왼쪽에 찍힌다
+    if (pose === 'front') {
+      const leftOnRight = L[11].x > L[12].x;
+      const faceVis = L[0].visibility || 0;
+      if (!leftOnRight || faceVis < 0.15) pose = 'back';
+    }
     // 측면은 안 보이는 쪽 어깨, 골반이 추측값이라 보이는 쪽만 쓴다
     const vis = (i) => L[i].visibility || 0;
     const leftNear = vis(11) + vis(23) >= vis(12) + vis(24);
@@ -830,7 +835,7 @@
     return { a: co, b: si, c: -si, d: co, e: Tx - co * C[0] + si * C[1], f: Ty - si * C[0] - co * C[1] };
   }
   function baseMatrix(rec, w, h) {
-    if (rec.pose === 'front' && !rec.manual && rec.lm) { const m = lsMatrix(rec, w, h); if (m) return m; }
+    if ((rec.pose === 'front' || rec.pose === 'back') && !rec.manual && rec.lm) { const m = lsMatrix(rec, w, h); if (m) return m; }
     return pointMatrix(rec, w, h);
   }
   // 미세 조정(이동 dx, dy는 틀 대비 비율, ds는 배율)을 틀 중심 기준으로 덧붙이기
@@ -886,6 +891,8 @@
       const r = 0.14 * torso, f = P(fi), wv = P(wr);
       const tip = [f[0] + (f[0] - wv[0]) * 1.5, f[1] + (f[1] - wv[1]) * 1.5]; // 손 너머 폰까지
       zones.push({ a: P(el), b: P(wr), r }, { a: P(wr), b: tip, r: r * 1.3 }, { a: mid(P(sh), P(el)), b: P(el), r });
+      // 후면에서 폰을 어깨 너머로 들면 그쪽 어깨, 날개뼈 위쪽 모양이 매번 달라진다
+      if (rec.pose === 'back') zones.push({ a: P(sh), b: mid(P(sh), P(el)), r: 0.24 * torso });
     });
     return zones;
   }
