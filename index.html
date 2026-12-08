@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/app.css?v=14">
+<link rel="stylesheet" href="css/app.css?v=15">
 </head>
 <body>
 
@@ -119,10 +119,10 @@
     </button>
   </header>
   <div class="home-actions">
-    <label class="act primary" for="in-camera" id="lb-camera">
+    <button id="btn-shoot" class="act primary">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
-      찍기
-    </label>
+      촬영
+    </button>
     <label class="act" for="in-library" id="lb-library">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M5 17l5-5 4 4 2-2 3 3"/></svg>
       사진 추가
@@ -141,7 +141,7 @@
     <button data-pose="back">후면</button>
   </div>
   <div id="home-list" class="rec-list"></div>
-  <button id="btn-live" class="live-link">겹쳐보기 촬영 (카메라 권한 필요)</button>
+  <label class="live-link" for="in-camera" id="lb-camera">아이폰 기본 카메라로 찍기 (셔터 소리 있음)</label>
 </section>
 
 <!-- 정렬 확인, 수정 -->
@@ -301,6 +301,10 @@
       <input id="opt-save-original" type="checkbox">
     </div>
     <div class="opt-row">
+      <label for="opt-beep">타이머 카운트다운 소리</label>
+      <input id="opt-beep" type="checkbox">
+    </div>
+    <div class="opt-row">
       <label for="opt-guides">가이드선 표시</label>
       <input id="opt-guides" type="checkbox" checked>
     </div>
@@ -332,6 +336,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="vendor/piexif.js"></script>
-<script src="js/app.js?v=14"></script>
+<script src="js/app.js?v=15"></script>
 </body>
 </html>

@@ -12,14 +12,14 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v14 (12.08)';
+  const APP_VERSION = 'v15 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
     guides: { shoulder: 0.30, navel: 0.60, center: 0.5 },
     ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
     ghostId: { front: null, side: null, back: null }, lastTag: null,
-    facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set'
+    facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false
   };
   let S = loadSettings();
   function loadSettings() {
@@ -454,6 +454,7 @@
   // ---------- 타이머, 소리 ----------
   let audioCtx = null;
   function beep(freq, dur) {
+    if (freq && !S.beep) return; // 타이머 소리는 설정에서 켤 때만
     try {
       audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
       const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -1286,7 +1287,7 @@
   });
   $('btn-records').addEventListener('click', () => { stopCamera(); show('screen-home'); renderHome(); });
   let motionInited = false;
-  $('btn-live').addEventListener('click', () => {
+  $('btn-shoot').addEventListener('click', () => {
     if (!motionInited) { motionInited = true; initMotion(); }
     show('screen-camera'); renderPose();
   });
@@ -1773,6 +1774,7 @@
       if (!p) return;
       rec.points = pickPoints(p, rec.pose); rec.ptsV = 2; rec.lm = p.lm; rec.mask = p.mask; rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec));
       await dbPut(rec);
+      await ensureFitted(rec, im, true);
     } catch (e) {}
   }
 
@@ -1783,6 +1785,7 @@
     $('opt-save-original').checked = S.saveOriginal;
     $('opt-photo-save').value = S.photoSave;
     $('opt-guides').checked = S.showGuides;
+    $('opt-beep').checked = !!S.beep;
     $('sheet').classList.remove('hidden');
   }
   function closeSheet() { $('sheet').classList.add('hidden'); }
@@ -1793,6 +1796,7 @@
   $('dday-name').addEventListener('input', (e) => { S.ddayName = e.target.value.trim(); saveSettings(); });
   $('opt-photo-save').addEventListener('change', (e) => { S.photoSave = e.target.value; saveSettings(); });
   $('opt-save-original').addEventListener('change', (e) => { S.saveOriginal = e.target.checked; saveSettings(); });
+  $('opt-beep').addEventListener('change', (e) => { S.beep = e.target.checked; saveSettings(); });
   $('opt-guides').addEventListener('change', (e) => { S.showGuides = e.target.checked; saveSettings(); renderGuides(); });
   $('btn-edit-guides').addEventListener('click', () => { closeSheet(); setGuideEdit(true); });
 
