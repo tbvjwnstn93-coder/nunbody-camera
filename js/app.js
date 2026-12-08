@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v7 (12.08)';
+  const APP_VERSION = 'v8 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -825,34 +825,46 @@
   // ---------- 정렬 확인, 수정 화면 ----------
   let queue = [], qi = 0, editRec = null, editImg = null, editIsNew = true, editFrom = 'screen-home';
   const TAG_FROM_CODE = { fasted: '공복', post_workout: '운동 후', after_meal: '식후' };
+  // 첫 장만 바로 처리해서 보여주고, 나머지는 한 장씩 미리 처리한다
+  let qFiles = [], qProc = [];
+  function procAt(i) {
+    if (!qFiles[i]) return Promise.resolve(null);
+    if (!qProc[i]) qProc[i] = fileToStored(qFiles[i]).catch(() => null);
+    return qProc[i];
+  }
   async function startImport(files) {
     if (!files.length) return;
-    queue = []; qi = 0;
-    busy(true, '사진 불러오는 중');
+    qFiles = files; qProc = []; queue = files; qi = 0;
+    busy(true, files.length > 1 ? `사진 불러오는 중 (${files.length}장)` : '사진 불러오는 중');
     try {
-      for (const f of files) {
-        try { queue.push(await fileToStored(f)); } catch (e) {}
-      }
-      if (!queue.length) { busy(false); toast('사진을 열 수 없어요'); return; }
-      busy(true, '자세 인식 준비 중 (처음 한 번은 조금 걸려요)');
-      await getPose().catch(() => null);
+      const posePrep = getPose().catch(() => null);
+      await procAt(0);
+      busy(true, '자세 인식 준비 중');
+      await posePrep;
     } finally { busy(false); }
     editFrom = 'screen-home';
     openQueueItem();
   }
   async function openQueueItem() {
-    const q = queue[qi];
-    if (!q) { queue = []; show('screen-home'); renderHome(); return; }
+    if (qi >= qFiles.length) { queue = []; qFiles = []; qProc = []; show('screen-home'); renderHome(); return; }
+    let q = qProc[qi] ? await qProc[qi] : null;
+    if (!q) {
+      busy(true, `사진 불러오는 중 ${qi + 1}/${qFiles.length}`);
+      try { q = await procAt(qi); } finally { busy(false); }
+    }
+    if (!q) { toast('이 사진은 열 수 없어서 건너뛰었어요', 2000); qi += 1; return openQueueItem(); }
+    procAt(qi + 1); // 다음 장 미리 처리
+    if (qi > 0) qProc[qi - 1] = null; // 지난 장은 메모리에서 비우기
     editIsNew = true;
     const m = q.meta || {};
     editRec = {
       id: 'p_' + q.date.getTime() + '_' + Math.random().toString(36).slice(2, 6),
       takenAt: q.date, pose: m.pose || 'front', tag: TAG_FROM_CODE[m.tag] || null,
-      weight: m.weight || null, points: null, original: q.blob
+      weight: m.weight || null, points: null, original: q.blob, _metaPose: !!m.pose
     };
     editImg = { img: q.canvas, w: q.w, h: q.h };
-    $('edit-title').textContent = queue.length > 1 ? `사진 정리 ${qi + 1}/${queue.length}` : '사진 정리';
-    $('btn-edit-skip').textContent = queue.length > 1 ? '건너뛰기' : '취소';
+    $('edit-title').textContent = qFiles.length > 1 ? `사진 정리 ${qi + 1}/${qFiles.length}` : '사진 정리';
+    $('btn-edit-skip').textContent = qFiles.length > 1 ? '건너뛰기' : '취소';
     await showEdit(true);
   }
   async function openEditExisting(rec) {
@@ -874,7 +886,7 @@
       const r = pointsFromLandmarks(L, editImg.w, editImg.h);
       if (r) {
         editRec.points = r.points;
-        if (!(queue[qi] && queue[qi].meta && queue[qi].meta.pose) && editIsNew) editRec.pose = r.pose;
+        if (editIsNew && !editRec._metaPose) editRec.pose = r.pose;
         st.textContent = '자동으로 맞췄어요';
       } else {
         editRec.points = editRec.points || defaultPoints();
@@ -976,7 +988,7 @@
     if (editIsNew) { qi += 1; openQueueItem(); } else openView(editRec.id);
   });
   $('btn-edit-cancel').addEventListener('click', () => {
-    if (editIsNew) { queue = []; show('screen-home'); renderHome(); } else openView(editRec.id);
+    if (editIsNew) { queue = []; qFiles = []; qProc = []; show('screen-home'); renderHome(); } else openView(editRec.id);
   });
 
   // ---------- 홈 ----------
