@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v9 (12.08)';
+  const APP_VERSION = 'v10 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -710,7 +710,7 @@
       sc.onload = async () => {
         try {
           const p = new Pose({ locateFile: (f) => 'vendor/mediapipe-pose/' + f });
-          p.setOptions({ modelComplexity: 1, staticImageMode: true, smoothLandmarks: false, enableSegmentation: false, minDetectionConfidence: 0.3 });
+          p.setOptions({ modelComplexity: 1, staticImageMode: true, smoothLandmarks: false, enableSegmentation: true, minDetectionConfidence: 0.3 });
           await p.initialize();
           res(p);
         } catch (e) { poseP = null; rej(e); }
@@ -725,16 +725,37 @@
     const job = poseChain.then(async () => {
       const p = await getPose();
       return new Promise((res) => {
-        p.onResults((r) => res(r.poseLandmarks || null));
+        p.onResults((r) => {
+          if (!r.poseLandmarks) return res(null);
+          res({ L: r.poseLandmarks, lm: compactLm(r.poseLandmarks), mask: grabMask(r.segmentationMask) });
+        });
         p.send({ image: src }).catch(() => res(null));
       });
     });
     poseChain = job.catch(() => {});
     return job;
   }
+  function compactLm(L) { return L.map((l) => [+l.x.toFixed(4), +l.y.toFixed(4), +(l.visibility || 0).toFixed(2)]); }
+  // 몸 실루엣을 작은 흑백 배열로 저장(윤곽 맞추기용)
+  const MW = 96;
+  function grabMask(m) {
+    try {
+      if (!m) return null;
+      const mw = MW, mh = Math.max(1, Math.round(MW * (m.height || 1) / (m.width || 1)));
+      const c = document.createElement('canvas'); c.width = mw; c.height = mh;
+      const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(m, 0, 0, mw, mh);
+      const d = x.getImageData(0, 0, mw, mh).data, out = new Uint8Array(mw * mh);
+      for (let i = 0; i < out.length; i++) out[i] = d[i * 4] > 127 ? 1 : 0;
+      let n = 0; for (let i = 0; i < out.length; i++) n += out[i];
+      if (n === 0) for (let i = 0; i < out.length; i++) out[i] = d[i * 4 + 3] > 127 ? 1 : 0;
+      return { w: mw, h: mh, data: out };
+    } catch (e) { return null; }
+  }
   // 랜드마크 → 저장용 3점(양쪽 어깨, 골반 가운데) + 포즈 추정
-  function pointsFromLandmarks(L, w, h) {
-    if (!L) return null;
+  function pointsFromLandmarks(det, w, h) {
+    if (!det) return null;
+    const L = det.L || det;
+    if (!L || !L[11]) return null;
     const ls = [L[11].x, L[11].y], rs = [L[12].x, L[12].y];
     const hip = [(L[23].x + L[24].x) / 2, (L[23].y + L[24].y) / 2];
     const sw = Math.hypot((ls[0] - rs[0]) * w, (ls[1] - rs[1]) * h);
@@ -746,7 +767,7 @@
     const vis = (i) => L[i].visibility || 0;
     const leftNear = vis(11) + vis(23) >= vis(12) + vis(24);
     const near = { sh: leftNear ? [L[11].x, L[11].y] : [L[12].x, L[12].y], hip: leftNear ? [L[23].x, L[23].y] : [L[24].x, L[24].y] };
-    return { points: { ls, rs, hip }, pose, side: { ls: near.sh, rs: rs, hip: near.hip } };
+    return { points: { ls, rs, hip }, pose, side: { ls: near.sh, rs: rs, hip: near.hip }, lm: det.lm || null, mask: det.mask || null };
   }
   // 포즈에 맞는 점 고르기(측면이면 보이는 쪽)
   function pickPoints(r, pose) { return pose === 'side' && r.side ? r.side : r.points; }
@@ -770,24 +791,117 @@
     const C = [(sm[0] + hp[0]) / 2, (sm[1] + hp[1]) / 2];
     return { s, ang, C };
   }
-  function drawAligned(ctx, img, w, h, rec, ox, oy, scale) {
+  // 정면 기본 틀: 귀, 어깨, 골반, 무릎 8곳의 표준 위치(1080x1440 기준, 거울 셀카 방향)
+  const TPL_IDX = [7, 8, 11, 12, 23, 24, 25, 26];
+  const TPL = [[597, 175], [483, 175], [715.5, 389], [364.5, 389], [630.5, 878], [449.5, 878], [629, 1200], [451, 1200]];
+  const TPL_W = [0.4, 0.4, 1, 1, 1, 1, 0.6, 0.6];
+  // 정면은 8곳을 한꺼번에 가장 잘 맞추는 방식(가중 최소제곱), 나머지는 어깨, 골반 3점 방식
+  function lsMatrix(rec, w, h) {
+    const L = rec.lm; if (!L) return null;
+    const flip = L[11][0] < L[12][0]; // 거울이 아닌 사진이면 좌우가 반대
+    const swap = { 0: 1, 1: 0, 2: 3, 3: 2, 4: 5, 5: 4, 6: 7, 7: 6 };
+    const src = [], dst = [], wt = [];
+    TPL_IDX.forEach((li, k) => {
+      const l = L[li]; if (!l) return;
+      const t = TPL[flip ? swap[k] : k];
+      src.push([l[0] * w, l[1] * h]); dst.push(t);
+      wt.push(TPL_W[k] * Math.max(0.05, l[2]) ** 2);
+    });
+    if (src.length < 4) return null;
+    const W_ = wt.reduce((a, b) => a + b, 0);
+    const ms = [0, 0], md = [0, 0];
+    src.forEach((p, i) => { ms[0] += wt[i] * p[0] / W_; ms[1] += wt[i] * p[1] / W_; md[0] += wt[i] * dst[i][0] / W_; md[1] += wt[i] * dst[i][1] / W_; });
+    let A = 0, B = 0, V = 0;
+    src.forEach((p, i) => {
+      const sx = p[0] - ms[0], sy = p[1] - ms[1], dx = dst[i][0] - md[0], dy = dst[i][1] - md[1];
+      A += wt[i] * (sx * dx + sy * dy); B += wt[i] * (sx * dy - sy * dx); V += wt[i] * (sx * sx + sy * sy);
+    });
+    if (V <= 0) return null;
+    const sc = A / V, ss = B / V;
+    if (Math.abs(Math.atan2(ss, sc)) > 15 * Math.PI / 180) return null; // 이상하면 3점 방식으로
+    // out = md + [[sc,-ss],[ss,sc]](p - ms)
+    return { a: sc, b: ss, c: -ss, d: sc, e: md[0] - sc * ms[0] + ss * ms[1], f: md[1] - ss * ms[0] - sc * ms[1] };
+  }
+  function pointMatrix(rec, w, h) {
+    const { s, ang, C } = alignParams(rec.points, w, h, rec.pose);
+    const co = Math.cos(-ang) * s, si = Math.sin(-ang) * s;
+    const Tx = AW / 2, Ty = (SY + HY) / 2 * AH;
+    // out = T + [[co,-si],[si,co]](p - C)
+    return { a: co, b: si, c: -si, d: co, e: Tx - co * C[0] + si * C[1], f: Ty - si * C[0] - co * C[1] };
+  }
+  function baseMatrix(rec, w, h) {
+    if (rec.pose === 'front' && !rec.manual && rec.lm) { const m = lsMatrix(rec, w, h); if (m) return m; }
+    return pointMatrix(rec, w, h);
+  }
+  // 미세 조정(이동 dx, dy는 틀 대비 비율, ds는 배율)을 틀 중심 기준으로 덧붙이기
+  function withAdjust(m, adj) {
+    if (!adj) return m;
+    const Tx = AW / 2, Ty = (SY + HY) / 2 * AH, k = adj.ds;
+    const ox = Tx + adj.dx * AW - k * Tx, oy = Ty + adj.dy * AH - k * Ty;
+    return { a: k * m.a, b: k * m.b, c: k * m.c, d: k * m.d, e: k * m.e + ox, f: k * m.f + oy };
+  }
+  function fullMatrix(rec, w, h, adjOverride) {
+    return withAdjust(baseMatrix(rec, w, h), adjOverride !== undefined ? adjOverride : rec.adjust);
+  }
+  function drawAligned(ctx, img, w, h, rec, ox, oy, scale, adjOverride) {
     // ox, oy, scale: 출력 위치와 배율(미리보기용). 기본 1080x1440 전체.
-    // rec.adjust: 비교 화면에서 손으로 미세 조정한 값(이동 dx, dy는 틀 대비 비율, ds는 배율)
-    const pts = rec.points, pose = rec.pose, adj = rec.adjust || { dx: 0, dy: 0, ds: 1 };
-    const { s, ang, C } = alignParams(pts, w, h, pose);
+    const m = fullMatrix(rec, w, h, adjOverride);
     ctx.save();
     ctx.fillStyle = '#111111'; ctx.fillRect(ox, oy, AW * scale, AH * scale);
     ctx.beginPath(); ctx.rect(ox, oy, AW * scale, AH * scale); ctx.clip();
-    ctx.translate(ox + AW / 2 * scale, oy + (SY + HY) / 2 * AH * scale);
-    ctx.scale(scale, scale);
-    ctx.translate(adj.dx * AW, adj.dy * AH);
-    ctx.scale(adj.ds, adj.ds);
-    ctx.rotate(-ang);
-    ctx.scale(s, s);
-    ctx.translate(-C[0], -C[1]);
+    ctx.translate(ox, oy); ctx.scale(scale, scale);
+    ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
     ctx.restore();
+  }
+
+  // ---------- 윤곽으로 자동 미세 조정 ----------
+  // 기준 사진의 몸 실루엣과 가장 많이 겹치도록 이동, 크기를 찾는다
+  const GW = 108, GH = 144, BAND0 = Math.round(0.12 * GH), BAND1 = Math.round(0.8 * GH);
+  function maskData(rec) {
+    const m = rec.mask; if (!m || !m.data) return null;
+    return { w: m.w, h: m.h, data: m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data) };
+  }
+  function warpMask(rec, w, h, adj) {
+    const md = maskData(rec); if (!md) return null;
+    const m = fullMatrix(rec, w, h, adj);
+    const det = m.a * m.d - m.b * m.c; if (!det) return null;
+    // 역변환: p = M^-1 (o - t)
+    const ia = m.d / det, ib = -m.b / det, ic = -m.c / det, id = m.a / det;
+    const out = new Uint8Array(GW * GH), sx = AW / GW, sy = AH / GH, kx = md.w / w, ky = md.h / h;
+    for (let y = BAND0; y < BAND1; y++) {
+      const oy = (y + 0.5) * sy - m.f;
+      for (let x = 0; x < GW; x++) {
+        const ox = (x + 0.5) * sx - m.e;
+        const px = (ia * ox + ic * oy) * kx, py = (ib * ox + id * oy) * ky;
+        const ix = px | 0, iy = py | 0;
+        if (ix >= 0 && iy >= 0 && ix < md.w && iy < md.h) out[y * GW + x] = md.data[iy * md.w + ix];
+      }
+    }
+    return out;
+  }
+  function iou(a, b) {
+    let i = 0, u = 0;
+    for (let k = BAND0 * GW; k < BAND1 * GW; k++) { const x = a[k], y = b[k]; i += x & y; u += x | y; }
+    return u ? i / u : 0;
+  }
+  // refRec(기준)와 rec의 원본 크기(w, h)가 필요
+  function autoAdjust(refRec, rw, rh, rec, w, h) {
+    const A = warpMask(refRec, rw, rh, refRec.adjust); if (!A) return null;
+    if (!maskData(rec)) return null;
+    let best = { v: -1, dx: 0, dy: 0, ds: 1 };
+    const tryAdj = (dx, dy, ds) => { const B = warpMask(rec, w, h, { dx, dy, ds }); if (!B) return; const v = iou(A, B); if (v > best.v) best = { v, dx, dy, ds }; };
+    tryAdj(0, 0, 1);
+    const start = best.v;
+    [[0.02, 4], [0.007, 3], [0.0025, 3]].forEach(([st, rg]) => {
+      const b0 = Object.assign({}, best);
+      for (let i = -rg; i <= rg; i++) for (let j = -rg; j <= rg; j++) for (let k = -2; k <= 2; k++) {
+        tryAdj(b0.dx + i * st, b0.dy + j * st, b0.ds * (1 + k * st));
+      }
+    });
+    if (best.v < 0.5 || best.v - start < 0.005) return null; // 몸을 못 찾았거나 이미 충분히 맞음
+    return { dx: best.dx, dy: best.dy, ds: best.ds };
   }
   function alignedCanvas(img, w, h, rec) {
     const c = document.createElement('canvas'); c.width = AW; c.height = AH;
@@ -891,6 +1005,7 @@
       id: 'p_' + q.date.getTime() + '_' + Math.random().toString(36).slice(2, 6),
       takenAt: q.date, pose, tag: TAG_FROM_CODE[m.tag] || null,
       weight: m.weight || null, original: q.blob, auto: q.auto,
+      lm: q.auto ? q.auto.lm : null, mask: q.auto ? q.auto.mask : null, manual: false,
       points: q.auto ? JSON.parse(JSON.stringify(pickPoints(q.auto, pose))) : defaultPoints()
     };
     editImg = { img: im, w: q.w, h: q.h };
@@ -919,7 +1034,7 @@
       const L = await detectPose(editImg.img).catch(() => null);
       const r = pointsFromLandmarks(L, editImg.w, editImg.h);
       if (r) {
-        editRec.auto = r;
+        editRec.auto = r; editRec.lm = r.lm; editRec.mask = r.mask;
         editRec.pose = editIsNew ? r.pose : editRec.pose;
         editRec.points = pickPoints(r, editRec.pose);
         st.textContent = '자동으로 맞췄어요';
@@ -983,6 +1098,7 @@
   $('edit-box').addEventListener('pointermove', (e) => {
     if (!dragH) return;
     const r = $('edit-box').getBoundingClientRect();
+    editRec.manual = true;
     editRec.points[dragH] = [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
     renderHandles(); renderEditPreview();
   });
@@ -1018,7 +1134,8 @@
       const base = editIsNew ? {} : (await dbGet(editRec.id)) || {};
       const stored = Object.assign(base, {
         id: editRec.id, takenAt: editRec.takenAt.toISOString(), pose: editRec.pose, tag: editRec.tag,
-        weight: editRec.weight, points: editRec.points, thumb, noStamp: !!editRec.noStamp, ptsV: 2
+        weight: editRec.weight, points: editRec.points, thumb, noStamp: !!editRec.noStamp, ptsV: 2,
+        lm: editRec.lm || null, mask: editRec.mask || null, manual: !!editRec.manual
       });
       if (editIsNew) Object.assign(stored, await blobToBin(editRec.original));
       delete stored.original; delete stored.stamped;
@@ -1101,6 +1218,7 @@
       const L = await detectPose(im.img).catch(() => null);
       const p = pointsFromLandmarks(L, im.w, im.h);
       r.points = p ? pickPoints(p, r.pose) : defaultPoints();
+      r.lm = rec.lm = p ? p.lm : null; r.mask = rec.mask = p ? p.mask : null;
       rec.points = r.points; rec.ptsV = 2;
       rec.thumb = alignedThumb(im.img, im.w, im.h, r);
       await dbPut(rec);
@@ -1201,11 +1319,24 @@
     if (cmpMode === 'slide') { cb.style.clipPath = `inset(0 0 0 ${cmpPos * 100}%)`; $('cmp-div').style.left = (cmpPos * 100) + '%'; }
     else cb.style.clipPath = 'none';
   }
+  // 예전에 저장된 사진은 윤곽, 신체 지점 정보가 없으니 한 번 인식해서 채워 둔다
+  async function ensureDetected(rec, im) {
+    if (!rec.points || !rec.lm || !rec.mask) {
+      const det = await detectPose(im.img).catch(() => null);
+      const p = pointsFromLandmarks(det, im.w, im.h);
+      if (p) {
+        if (!rec.points) { rec.points = pickPoints(p, rec.pose); rec.ptsV = 2; }
+        rec.lm = p.lm; rec.mask = p.mask;
+        try { rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec)); } catch (e) {}
+        await dbPut(rec).catch(() => {});
+      } else if (!rec.points) rec.points = defaultPoints();
+    }
+    return recWithDate(rec);
+  }
   async function drawOne(id, canvas) {
     const rec = await dbGet(id); if (!rec) return null;
     let im; try { im = await loadImg(rec); } catch (e) { return null; }
-    const r = recWithDate(rec);
-    if (!r.points) { const L = await detectPose(im.img).catch(() => null); const p = pointsFromLandmarks(L, im.w, im.h); r.points = p ? pickPoints(p, r.pose) : defaultPoints(); }
+    const r = await ensureDetected(rec, im);
     drawAligned(canvas.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 1);
     r._im = im;
     return r;
@@ -1213,8 +1344,14 @@
   async function drawCompare() {
     cmpA = await drawOne($('cmp-a').value, $('cmp-ca'));
     cmpB = await drawOne($('cmp-b').value, $('cmp-cb'));
+    // 이후 사진을 이전 사진의 몸 윤곽에 자동으로 맞춤(손으로 조정해 저장한 사진은 그 값을 그대로 씀)
+    let auto = false;
+    if (cmpA && cmpB && !cmpB.adjust && cmpA._im && cmpB._im) {
+      const adj = autoAdjust(cmpA, cmpA._im.w, cmpA._im.h, cmpB, cmpB._im.w, cmpB._im.h);
+      if (adj) { cmpB.autoAdj = adj; auto = true; drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, adj); }
+    }
     const lab = (r) => r ? `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}` : '';
-    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB);
+    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB) + (auto ? ' 윤곽 맞춤' : '');
   }
   $('cmp-a').addEventListener('change', () => { setFitting(false); drawCompare(); });
   $('cmp-b').addEventListener('change', () => { setFitting(false); drawCompare(); });
@@ -1232,7 +1369,7 @@
   // 미세 조정: 겹치기 상태에서 이후 사진을 끌고, 두 손가락으로 크기 조절
   function setFitting(on) {
     fitting = on;
-    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1 }, cmpB.adjust || {});
+    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1 }, cmpB.adjust || cmpB.autoAdj || {});
     $('cmp-box').classList.toggle('fitting', on);
     renderCmpControls();
   }
@@ -1241,8 +1378,7 @@
     cancelAnimationFrame(fitRAF);
     fitRAF = requestAnimationFrame(() => {
       if (!cmpB || !cmpB._im) return;
-      const r = Object.assign({}, cmpB, { adjust: fitAdj });
-      drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, r, 0, 0, 1);
+      drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, fitAdj);
     });
   }
   $('btn-fit').addEventListener('click', () => { if (cmpB) setFitting(true); });
@@ -1302,13 +1438,18 @@
   async function buildTLFrames() {
     const out = [];
     const n = cmpList.length;
+    let ref = null;
     for (let i = 0; i < n; i++) {
       busy(true, `타임랩스 만드는 중 ${i + 1}/${n}`);
       const rec = await dbGet(cmpList[i].id); if (!rec) continue;
       let im; try { im = await loadImg(rec); } catch (e) { continue; }
-      const r = recWithDate(rec); if (!r.points) r.points = defaultPoints();
+      const r = await ensureDetected(rec, im);
+      // 첫 장의 몸 윤곽에 나머지를 자동으로 맞춤
+      let adj;
+      if (!ref) ref = { r, im };
+      else if (!r.adjust) adj = autoAdjust(ref.r, ref.im.w, ref.im.h, r, im.w, im.h) || undefined;
       const c = document.createElement('canvas'); c.width = AW / 2; c.height = AH / 2;
-      drawAligned(c.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 0.5);
+      drawAligned(c.getContext('2d'), im.img, im.w, im.h, r, 0, 0, 0.5, adj);
       const st = r.noStamp ? c : drawStamp(c, r);
       const blob = await new Promise((res) => st.toBlob(res, 'image/jpeg', 0.85));
       const fim = new Image(); fim.src = URL.createObjectURL(blob); await fim.decode();
@@ -1390,7 +1531,7 @@
       const im = await loadImg(rec);
       const L = await detectPose(im.img); const p = pointsFromLandmarks(L, im.w, im.h);
       if (!p) return;
-      rec.points = pickPoints(p, rec.pose); rec.ptsV = 2; rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec));
+      rec.points = pickPoints(p, rec.pose); rec.ptsV = 2; rec.lm = p.lm; rec.mask = p.mask; rec.thumb = alignedThumb(im.img, im.w, im.h, recWithDate(rec));
       await dbPut(rec);
     } catch (e) {}
   }
