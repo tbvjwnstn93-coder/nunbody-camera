@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/app.css?v=15">
+<link rel="stylesheet" href="css/app.css?v=16">
 </head>
 <body>
 
@@ -281,6 +281,10 @@
     <div class="sheet-head"><b>설정</b><button id="btn-sheet-close" class="text-btn">닫기</button></div>
     <button id="btn-edit-guides" class="row-btn">가이드선 위치 맞추기</button>
     <div class="opt-row">
+      <label for="opt-refauto">기준 사진 자동 선택 (가장 잘 겹치는 사진)</label>
+      <input id="opt-refauto" type="checkbox" checked>
+    </div>
+    <div class="opt-row">
       <label for="dday-date">D-day 날짜</label>
       <input id="dday-date" type="date">
     </div>
@@ -336,6 +340,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="vendor/piexif.js"></script>
-<script src="js/app.js?v=15"></script>
+<script src="js/app.js?v=16"></script>
 </body>
 </html>

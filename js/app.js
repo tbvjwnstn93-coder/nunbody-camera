@@ -12,14 +12,15 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v15 (12.08)';
+  const APP_VERSION = 'v16 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
     guides: { shoulder: 0.30, navel: 0.60, center: 0.5 },
     ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
     ghostId: { front: null, side: null, back: null }, lastTag: null,
-    facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false
+    facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false,
+    refManual: { front: false, side: false, back: false }
   };
   let S = loadSettings();
   function loadSettings() {
@@ -28,7 +29,8 @@
       return Object.assign({}, DEFAULTS, raw, {
         guides: Object.assign({}, DEFAULTS.guides, raw.guides || {}),
         ghostId: Object.assign({}, DEFAULTS.ghostId, raw.ghostId || {}),
-        zoom: Object.assign({}, DEFAULTS.zoom, raw.zoom || {})
+        zoom: Object.assign({}, DEFAULTS.zoom, raw.zoom || {}),
+        refManual: Object.assign({}, DEFAULTS.refManual, raw.refManual || {})
       });
     } catch (e) { return JSON.parse(JSON.stringify(DEFAULTS)); }
   }
@@ -1045,7 +1047,11 @@
     openQueueItem();
   }
   async function openQueueItem() {
-    if (qi >= qItems.length) { qItems = []; show('screen-home'); renderHome(); return; }
+    if (qi >= qItems.length) {
+      qItems = []; show('screen-home');
+      for (const p of POSES) await chooseBestRef(p, true).catch(() => {});
+      renderHome(); return;
+    }
     const q = qItems[qi];
     if (qURL) URL.revokeObjectURL(qURL);
     qURL = URL.createObjectURL(q.blob);
@@ -1338,8 +1344,8 @@
   });
   $('btn-view-ghost').addEventListener('click', async () => {
     if (!viewRec || S.ghostId[viewRec.pose] === viewRec.id) return;
-    if (!confirm(`이 사진을 ${POSE_KO[viewRec.pose]} 기준 사진으로 할까요? 같은 포즈 사진을 모두 이 사진에 다시 맞춰요.`)) return;
-    S.ghostId[viewRec.pose] = viewRec.id; saveSettings();
+    if (!confirm(`이 사진을 ${POSE_KO[viewRec.pose]} 기준 사진으로 고정할까요? 같은 포즈 사진을 모두 이 사진에 다시 맞추고, 자동 선택은 꺼져요.`)) return;
+    S.ghostId[viewRec.pose] = viewRec.id; S.refManual[viewRec.pose] = true; saveSettings();
     await refitPose(viewRec.pose, true);
     toast(`${POSE_KO[viewRec.pose]} 기준 사진으로 정했어요`);
     openView(viewRec.id);
@@ -1350,7 +1356,7 @@
     const wasRef = S.ghostId[viewRec.pose] === viewRec.id, pose = viewRec.pose;
     POSES.forEach((p) => { if (S.ghostId[p] === viewRec.id) S.ghostId[p] = null; });
     saveSettings(); viewRec = null;
-    if (wasRef) await refitPose(pose, true);
+    if (!(await chooseBestRef(pose, true).catch(() => false)) && wasRef) await refitPose(pose, true);
     show('screen-home'); renderHome();
   });
 
@@ -1566,6 +1572,50 @@
     return recWithDate(rec);
   }
   // 한 포즈의 사진 전부를 기준에 다시 맞추기
+  // 기준 사진 자동 선택: 같은 포즈 사진들 중 다른 사진들과 몸 윤곽이 평균적으로 가장 잘 겹치는 사진
+  function iouShift(a, b, maxS) {
+    let best = 0;
+    for (let sy = -maxS; sy <= maxS; sy++) for (let sx = -maxS; sx <= maxS; sx++) {
+      let i = 0, u = 0;
+      for (let y = Math.max(BAND0, BAND0 + sy); y < Math.min(BAND1, BAND1 + sy); y++) {
+        const ra = y * GW, rb = (y - sy) * GW;
+        for (let x = Math.max(0, sx); x < Math.min(GW, GW + sx); x++) {
+          const p = a[ra + x], q = b[rb + x - sx];
+          if (p === 2 || q === 2) continue; i += p & q; u += p | q;
+        }
+      }
+      const v = u ? i / u : 0; if (v > best) best = v;
+    }
+    return best;
+  }
+  async function chooseBestRef(pose, showBusy) {
+    if (S.refManual[pose]) return false;
+    const list = (await dbList().catch(() => [])).filter((r) => r.pose === pose);
+    if (!list.length) return false;
+    const grids = [];
+    for (let i = 0; i < list.length; i++) {
+      if (showBusy) busy(true, `기준 사진 고르는 중 ${i + 1}/${list.length}`);
+      const rec = await dbGet(list[i].id); if (!rec || rec.broken) continue;
+      let im; try { im = await loadImg(rec); } catch (e) { continue; }
+      await ensureDetected(rec, im);
+      const g = rec.mask ? warpMask(recWithDate(rec), im.w, im.h, null) : null;
+      if (g) grids.push({ id: rec.id, g });
+    }
+    let bestId = grids.length ? grids[0].id : list[list.length - 1].id;
+    if (grids.length >= 3) {
+      let bestScore = -1;
+      grids.forEach((a, i) => {
+        let sum = 0; grids.forEach((b, j) => { if (i !== j) sum += iouShift(a.g, b.g, 4); });
+        const sc = sum / (grids.length - 1);
+        if (sc > bestScore) { bestScore = sc; bestId = a.id; }
+      });
+    }
+    if (showBusy) busy(false);
+    if (S.ghostId[pose] === bestId) return false;
+    S.ghostId[pose] = bestId; saveSettings();
+    await refitPose(pose, showBusy);
+    return true;
+  }
   async function refitPose(pose, showBusy) {
     const list = (await dbList().catch(() => [])).filter((r) => r.pose === pose);
     for (let i = 0; i < list.length; i++) {
@@ -1786,6 +1836,7 @@
     $('opt-photo-save').value = S.photoSave;
     $('opt-guides').checked = S.showGuides;
     $('opt-beep').checked = !!S.beep;
+    $('opt-refauto').checked = !POSES.some((p) => S.refManual[p]);
     $('sheet').classList.remove('hidden');
   }
   function closeSheet() { $('sheet').classList.add('hidden'); }
@@ -1796,6 +1847,13 @@
   $('dday-name').addEventListener('input', (e) => { S.ddayName = e.target.value.trim(); saveSettings(); });
   $('opt-photo-save').addEventListener('change', (e) => { S.photoSave = e.target.value; saveSettings(); });
   $('opt-save-original').addEventListener('change', (e) => { S.saveOriginal = e.target.checked; saveSettings(); });
+  $('opt-refauto').addEventListener('change', async (e) => {
+    if (e.target.checked) {
+      POSES.forEach((p) => { S.refManual[p] = false; }); saveSettings(); closeSheet();
+      for (const p of POSES) await chooseBestRef(p, true).catch(() => {});
+      toast('가장 잘 겹치는 사진으로 기준을 골랐어요', 2200); renderHome();
+    } else { POSES.forEach((p) => { S.refManual[p] = true; }); saveSettings(); }
+  });
   $('opt-beep').addEventListener('change', (e) => { S.beep = e.target.checked; saveSettings(); });
   $('opt-guides').addEventListener('change', (e) => { S.showGuides = e.target.checked; saveSettings(); renderGuides(); });
   $('btn-edit-guides').addEventListener('click', () => { closeSheet(); setGuideEdit(true); });
@@ -1816,7 +1874,7 @@
   renderTimer(); renderGuides();
   // 시작할 때: 예전 형식 옮기기 → 목록 → 뒤에서 조용히 기준 사진에 맞추기
   migrateBlobs().then(renderHome).then(async () => {
-    for (const p of POSES) await refitPose(p, false).catch(() => {});
+    for (const p of POSES) { await chooseBestRef(p, false).catch(() => {}); await refitPose(p, false).catch(() => {}); }
     if ($('screen-home').classList.contains('active')) renderHome();
   });
   // 처음 열 때: 목표 날짜와 이름 입력
