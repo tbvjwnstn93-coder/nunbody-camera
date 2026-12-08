@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v20 (12.08)';
+  const APP_VERSION = 'v21 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -369,17 +369,45 @@
     if (pose !== S.pose) return;
     if (ref && ref.rec.mask && ref.rec.lm) {
       const md = maskData(ref.rec);
-      olRef = { id: ref.rec.id, w: ref.im.w, h: ref.im.h, md, lm: ref.rec.lm, segs: contourSegs(md),
+      // 윤곽선은 고해상도 실루엣으로(기준 사진마다 한 번 만들어 저장)
+      if (!ref.rec.maskHi) {
+        const det = await detectPose(ref.im.img, 256).catch(() => null);
+        if (det && det.mask) { ref.rec.maskHi = det.mask; await dbPut(ref.rec).catch(() => {}); }
+      }
+      if (pose !== S.pose) return;
+      const hi = ref.rec.maskHi ? { w: ref.rec.maskHi.w, h: ref.rec.maskHi.h, data: ref.rec.maskHi.data instanceof Uint8Array ? ref.rec.maskHi.data : new Uint8Array(ref.rec.maskHi.data) } : md;
+      olRef = { id: ref.rec.id, w: ref.im.w, h: ref.im.h, md, lm: ref.rec.lm, segs: contourSegs(largestBlob(hi)),
         zones: exclZones({ lm: ref.rec.lm, pose }, ref.im.w, ref.im.h) };
     }
     drawOutline(); renderMatch();
+  }
+  // 몸으로 잘못 잡힌 주변 조각을 지우고 가장 큰 덩어리(몸)만 남기기
+  function largestBlob(md) {
+    const w = md.w, h = md.h, lab = new Int32Array(w * h), out = new Uint8Array(w * h);
+    let best = 0, bestN = 0, id = 0;
+    const stack = [];
+    for (let i = 0; i < w * h; i++) {
+      if (!md.data[i] || lab[i]) continue;
+      id++; let n = 0; stack.push(i); lab[i] = id;
+      while (stack.length) {
+        const k = stack.pop(); n++;
+        const x = k % w, y = (k / w) | 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const j = yy * w + xx; if (md.data[j] && !lab[j]) { lab[j] = id; stack.push(j); }
+        }
+      }
+      if (n > bestN) { bestN = n; best = id; }
+    }
+    for (let i = 0; i < w * h; i++) out[i] = lab[i] === best ? 1 : 0;
+    return { w, h, data: out };
   }
   // 실루엣 테두리 뽑기(마칭 스퀘어). 결과는 0~1 정규 좌표의 선분 목록
   function contourSegs(md) {
     const w = md.w, h = md.h, src = md.data, f = new Float32Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       let s = 0, n = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
         const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; s += src[yy * w + xx]; n++;
       }
       f[y * w + x] = s / n;
@@ -896,13 +924,13 @@
     return poseP;
   }
   // 한 번에 하나씩 인식
-  function detectPose(src) {
+  function detectPose(src, maskW) {
     const job = poseChain.then(async () => {
       const p = await getPose();
       return new Promise((res) => {
         p.onResults((r) => {
           if (!r.poseLandmarks) return res(null);
-          res({ L: r.poseLandmarks, lm: compactLm(r.poseLandmarks), mask: grabMask(r.segmentationMask) });
+          res({ L: r.poseLandmarks, lm: compactLm(r.poseLandmarks), mask: grabMask(r.segmentationMask, maskW) });
         });
         p.send({ image: src }).catch(() => res(null));
       });
@@ -913,10 +941,10 @@
   function compactLm(L) { return L.map((l) => [+l.x.toFixed(4), +l.y.toFixed(4), +(l.visibility || 0).toFixed(2)]); }
   // 몸 실루엣을 작은 흑백 배열로 저장(윤곽 맞추기용)
   const MW = 96;
-  function grabMask(m) {
+  function grabMask(m, wantW) {
     try {
       if (!m) return null;
-      const mw = MW, mh = Math.max(1, Math.round(MW * (m.height || 1) / (m.width || 1)));
+      const mw = wantW || MW, mh = Math.max(1, Math.round(MW * (m.height || 1) / (m.width || 1)));
       const c = document.createElement('canvas'); c.width = mw; c.height = mh;
       const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(m, 0, 0, mw, mh);
       const d = x.getImageData(0, 0, mw, mh).data, out = new Uint8Array(mw * mh);
