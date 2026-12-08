@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v21 (12.08)';
+  const APP_VERSION = 'v22 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -20,7 +20,7 @@
     ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
     ghostId: { front: null, side: null, back: null }, lastTag: null,
     facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false,
-    refManual: { front: false, side: false, back: false }, refSig: {}, guideMode: 'outline'
+    refManual: { front: false, side: false, back: false }, refSig: {}, guideMode: 'outline', autoShot: true
   };
   // 가이드선은 포즈마다 따로: { front: {shoulder, navel, center}, side: {...}, back: {...} }
   function migrateGuides(g) {
@@ -505,14 +505,70 @@
     }
     return U ? I / U : 0;
   }
+  // 방향 안내: 기준 윤곽과 지금 몸의 크기, 위치, 기울기, 돌아선 정도를 비교해 가장 큰 차이 하나를 알려준다
+  let liveHint = '';
+  function computeHint(det) {
+    if (!olRef || !det || !det.lm) return '';
+    const L = det.lm, Rl = olRef.lm, bx = refBox();
+    const vis = (l) => l && l[2] > 0.5;
+    if (![11, 12, 23, 24].every((i) => vis(L[i]) && vis(Rl[i]) || (S.pose === 'side' && L[i] && Rl[i]))) return '몸 전체가 화면에 들어오게';
+    const rd = (i) => [bx.ox + Rl[i][0] * bx.dw, bx.oy + Rl[i][1] * bx.dh], ld = (i) => vidToDisp(L[i][0], L[i][1]);
+    const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const rS = mid(rd(11), rd(12)), rH = mid(rd(23), rd(24)), lS = mid(ld(11), ld(12)), lH = mid(ld(23), ld(24));
+    const rT = Math.hypot(rS[0] - rH[0], rS[1] - rH[1]), lT = Math.hypot(lS[0] - lH[0], lS[1] - lH[1]);
+    if (!rT || !lT) return '';
+    const size = lT / rT;
+    const rC = mid(rS, rH), lC = mid(lS, lH), dx = (lC[0] - rC[0]) / rT, dy = (lC[1] - rC[1]) / rT;
+    const ang = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+    const tilt = ang(lH, lS) - ang(rH, rS); // 몸통 축 기울기 차이
+    const span = (P, T) => Math.hypot(P(11)[0] - P(12)[0], P(11)[1] - P(12)[1]) / T;
+    const turn = span(ld, lT) / span(rd, rT);
+    const c = [];
+    if (size > 1.06) c.push([size - 1, '거울에서 반 걸음 뒤로']);
+    if (size < 0.94) c.push([1 - size, '거울 쪽으로 반 걸음 앞으로']);
+    if (S.pose === 'side' && turn > 1.18) c.push([(turn - 1) * 0.6, '몸을 조금 더 옆으로 돌려요']);
+    if (S.pose === 'side' && turn < 0.85) c.push([(1 - turn) * 0.6, '몸을 조금 덜 돌려요']);
+    if (S.pose !== 'side' && turn < 0.9) c.push([(1 - turn) * 0.6, '거울을 정면으로 봐요']);
+    if (Math.abs(dx) > 0.08) c.push([Math.abs(dx) * 0.8, dx > 0 ? '몸이 화면 오른쪽에 치우쳤어요' : '몸이 화면 왼쪽에 치우쳤어요']);
+    if (Math.abs(dy) > 0.08) c.push([Math.abs(dy) * 0.8, dy > 0 ? '몸이 화면 아래쪽이에요, 폰을 조금 아래로' : '몸이 화면 위쪽이에요, 폰을 조금 위로']);
+    if (Math.abs(tilt) > 3) c.push([Math.abs(tilt) / 40, '몸이 기울었어요, 똑바로 서요']);
+    if (!c.length) return '';
+    c.sort((a, b) => b[0] - a[0]);
+    return c[0][1];
+  }
+  // 자동 촬영: 일치도 90% 이상이 1초 넘게 유지되면 찰칵(소리 없음)
+  let goodSince = 0, autoCooldown = 0;
+  function checkAutoShot() {
+    if (!S.autoShot || S.guideMode !== 'outline' || counting || editingGuides) { goodSince = 0; return; }
+    const now = Date.now();
+    if (now < autoCooldown) { goodSince = 0; return; }
+    if (liveScore != null && liveScore >= 0.9) {
+      if (!goodSince) goodSince = now;
+      const left = 1000 - (now - goodSince);
+      if (left <= 0) {
+        goodSince = 0; autoCooldown = now + 3000;
+        if ($('screen-camera').classList.contains('active') && video.videoWidth) { toast('자동 촬영', 900); capture(); }
+      }
+    } else goodSince = 0;
+  }
+  function renderAutoBtn() {
+    $('btn-auto').textContent = S.autoShot ? '자동 촬영 켬' : '자동 촬영 끔';
+    $('btn-auto').classList.toggle('on', !!S.autoShot);
+  }
+  $('btn-auto').addEventListener('click', () => { S.autoShot = !S.autoShot; saveSettings(); renderAutoBtn(); goodSince = 0; });
   function renderMatch() {
     const el = $('match');
     const on = S.guideMode === 'outline' && olRef && $('screen-camera').classList.contains('active');
     el.classList.toggle('hidden', !on);
+    $('btn-auto').classList.toggle('hidden', !on);
+    const hint = $('hint');
+    hint.classList.toggle('hidden', !on || !liveHint || (liveScore != null && liveScore >= 0.9));
+    hint.textContent = liveHint;
     if (!on) return;
     if (liveScore == null) { el.textContent = liveDet === null ? '몸을 찾는 중' : '몸이 안 보여요'; el.className = 'pill match'; return; }
     const pct = Math.round(liveScore * 100);
-    el.textContent = `일치 ${pct}%`;
+    const holding = S.autoShot && goodSince ? ' 그대로 멈춰요' : '';
+    el.textContent = `일치 ${pct}%${holding}`;
     el.className = 'pill match ' + (liveScore >= 0.9 ? 'good' : liveScore >= 0.75 ? 'mid' : '');
   }
   function liveLoop() {
@@ -524,6 +580,8 @@
       liveDet = det || false;
       const v = det ? matchScore(det) : null;
       liveScore = v == null ? null : (liveScore == null ? v : liveScore * 0.5 + v * 0.5);
+      liveHint = det ? computeHint(det) : '';
+      checkAutoShot();
     }).catch(() => {}).finally(() => {
       liveBusy = false; drawOutline(); renderMatch(); setTimeout(liveLoop, 80);
     });
@@ -1583,7 +1641,8 @@
     const ia = m.d / det, ib = -m.b / det, ic = -m.c / det, id = m.a / det;
     const bw = DBOX.x1 - DBOX.x0 + 2, bh = DBOX.y1 - DBOX.y0 + 2, sx = AW / DG_W, sy = AH / DG_H, kx = g.w / im.w, ky = g.h / im.h;
     const raw = new Float32Array(bw * bh), bad = new Uint8Array(bw * bh);
-    const z = zonesOf(rec, im.w, im.h);
+    const z = zonesOf(rec, im.w, im.h), bm = maskData(rec); // 몸 실루엣 밖(배경)은 계산에서 제외
+    const mkx = bm ? bm.w / im.w : 0, mky = bm ? bm.h / im.h : 0;
     for (let y = 0; y < bh; y++) {
       const oy = (DBOX.y0 - 1 + y + 0.5) * sy - m.f;
       for (let x = 0; x < bw; x++) {
@@ -1592,7 +1651,9 @@
         const ix = (qx * kx) | 0, iy = (qy * ky) | 0;
         const inside = ix >= 0 && iy >= 0 && ix < g.w && iy < g.h;
         raw[y * bw + x] = inside ? g.data[iy * g.w + ix] : 0;
-        if (!inside || (z && inZones(z, qx, qy))) bad[y * bw + x] = 1;
+        let off = !inside || (z && inZones(z, qx, qy));
+        if (!off && bm) { const mx = (qx * mkx) | 0, my = (qy * mky) | 0; off = mx < 0 || my < 0 || mx >= bm.w || my >= bm.h || !bm.data[my * bm.w + mx]; }
+        if (off) bad[y * bw + x] = 1;
       }
     }
     const n = (bw - 2) * (bh - 2), out = new Float32Array(n), ok = new Uint8Array(n);
@@ -2084,7 +2145,7 @@
       .then((r) => r.update()).catch(() => {});
   }
   $('app-version').textContent = APP_VERSION;
-  renderTimer(); renderGuides(); applyGuideMode(); liveLoop();
+  renderTimer(); renderGuides(); applyGuideMode(); renderAutoBtn(); liveLoop();
   // 시작할 때: 예전 형식 옮기기 → 목록 → 뒤에서 조용히 기준 사진에 맞추기
   migrateBlobs().then(renderHome).then(async () => {
     for (const p of POSES) { await chooseBestRef(p, false).catch(() => {}); await refitPose(p, false).catch(() => {}); }

@@ -197,3 +197,9 @@ input{font-family:inherit}
 .pill.match.mid{color:#FFC15E}
 .mode-btn{height:32px;padding:0 10px;border-radius:16px;background:#2B1606;border:1px solid var(--accent);color:#FFB27F;font-size:12px;font-weight:700;white-space:nowrap}
 .bright{top:100px}
+
+/* ---------- v22 방향 안내, 자동 촬영 ---------- */
+.hint{position:absolute;left:50%;bottom:120px;transform:translateX(-50%);max-width:88%;background:rgba(255,122,26,.92);color:#160A00;font-size:15px;font-weight:700;padding:9px 14px;border-radius:14px;text-align:center;pointer-events:none;z-index:3}
+.auto-btn{position:absolute;left:10px;top:52px;height:32px;padding:0 10px;border-radius:16px;background:rgba(14,15,17,.8);color:var(--muted);font-size:12px;z-index:3}
+.auto-btn.on{color:#8CF5B6}
+.bright{top:92px}
