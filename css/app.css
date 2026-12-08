@@ -189,3 +189,11 @@ input{font-family:inherit}
 .guides.editing{z-index:2}
 .chip.done{z-index:5}
 .edit-hint{z-index:4}
+
+/* ---------- v20 윤곽 가이드 ---------- */
+.vf .outline{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.pill.match{left:10px;top:10px;transform:none;font-weight:700;pointer-events:none}
+.pill.match.good{background:rgba(20,70,40,.88);color:#8CF5B6}
+.pill.match.mid{color:#FFC15E}
+.mode-btn{height:32px;padding:0 10px;border-radius:16px;background:#2B1606;border:1px solid var(--accent);color:#FFB27F;font-size:12px;font-weight:700;white-space:nowrap}
+.bright{top:100px}

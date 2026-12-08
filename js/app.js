@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v19 (12.08)';
+  const APP_VERSION = 'v20 (12.08)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -20,7 +20,7 @@
     ddayDate: '', ddayName: '', ddayOn: true, saveOriginal: false,
     ghostId: { front: null, side: null, back: null }, lastTag: null,
     facing: 'environment', zoom: { environment: 1, user: 1 }, photoSave: 'set', beep: false,
-    refManual: { front: false, side: false, back: false }, refSig: {}
+    refManual: { front: false, side: false, back: false }, refSig: {}, guideMode: 'outline'
   };
   // 가이드선은 포즈마다 따로: { front: {shoulder, navel, center}, side: {...}, back: {...} }
   function migrateGuides(g) {
@@ -182,6 +182,7 @@
     document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
     // 홈 화면 앱은 카메라를 끄면 다시 켤 때마다 권한을 또 물어서, 화면을 옮겨도 카메라는 켜 둔다
     if (id === 'screen-camera') { ensureCamera(); requestAnimationFrame(layoutVF); }
+    if (typeof renderMatch === 'function') renderMatch();
   }
 
   // ---------- 카메라 ----------
@@ -236,6 +237,7 @@
     if (h > H) { h = H; w = H * ar; }
     vf.style.width = Math.round(w) + 'px';
     vf.style.height = Math.round(h) + 'px';
+    if (typeof drawOutline === 'function') requestAnimationFrame(drawOutline);
   }
 
   // ---------- 확대, 카메라 전환 ----------
@@ -348,13 +350,169 @@
       thumb.style.backgroundImage = '';
     }
     applyGhostOp();
+    prepareOutline();
   }
   function applyGhostOp() {
-    ghost.style.opacity = String(S.ghostOp / 100);
+    ghost.style.opacity = S.guideMode === 'outline' ? '0' : String(S.ghostOp / 100);
     $('ghost-op').value = S.ghostOp;
     $('ghost-op-label').textContent = S.ghostOp + '%';
   }
   $('ghost-op').addEventListener('input', (e) => { S.ghostOp = +e.target.value; applyGhostOp(); saveSettings(); });
+  // ---------- 윤곽 가이드 + 실시간 일치도 ----------
+  // 기준 사진의 몸 실루엣을 테두리 선으로 그리고, 촬영 중 내 몸과 얼마나 겹치는지 계속 보여준다
+  let olRef = null, liveDet = null, liveScore = null, liveBusy = false;
+  const outlineCv = $('outline');
+  async function prepareOutline() {
+    olRef = null; liveScore = null; liveDet = null; drawOutline(); renderMatch();
+    const pose = S.pose;
+    const ref = await getRef(pose).catch(() => null);
+    if (pose !== S.pose) return;
+    if (ref && ref.rec.mask && ref.rec.lm) {
+      const md = maskData(ref.rec);
+      olRef = { id: ref.rec.id, w: ref.im.w, h: ref.im.h, md, lm: ref.rec.lm, segs: contourSegs(md),
+        zones: exclZones({ lm: ref.rec.lm, pose }, ref.im.w, ref.im.h) };
+    }
+    drawOutline(); renderMatch();
+  }
+  // 실루엣 테두리 뽑기(마칭 스퀘어). 결과는 0~1 정규 좌표의 선분 목록
+  function contourSegs(md) {
+    const w = md.w, h = md.h, src = md.data, f = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; s += src[yy * w + xx]; n++;
+      }
+      f[y * w + x] = s / n;
+    }
+    const segs = [], N = (x, y) => [(x + 0.5) / w, (y + 0.5) / h];
+    const it = (p, q) => (Math.abs(q - p) < 1e-6 ? 0.5 : (0.5 - p) / (q - p));
+    for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) {
+      const a = f[y * w + x], b = f[y * w + x + 1], c = f[(y + 1) * w + x + 1], d = f[(y + 1) * w + x];
+      const k = (a > 0.5 ? 8 : 0) | (b > 0.5 ? 4 : 0) | (c > 0.5 ? 2 : 0) | (d > 0.5 ? 1 : 0);
+      if (k === 0 || k === 15) continue;
+      const T = () => N(x + it(a, b), y), Rr = () => N(x + 1, y + it(b, c)), B = () => N(x + it(d, c), y + 1), Lf = () => N(x, y + it(a, d));
+      const add = (p, q) => segs.push([p[0], p[1], q[0], q[1]]);
+      switch (k) {
+        case 1: case 14: add(Lf(), B()); break;
+        case 2: case 13: add(B(), Rr()); break;
+        case 3: case 12: add(Lf(), Rr()); break;
+        case 4: case 11: add(T(), Rr()); break;
+        case 6: case 9: add(T(), B()); break;
+        case 7: case 8: add(T(), Lf()); break;
+        case 5: add(T(), Lf()); add(B(), Rr()); break;
+        case 10: add(T(), Rr()); add(Lf(), B()); break;
+      }
+    }
+    return segs;
+  }
+  // 좌표 변환: 기준 사진(화면 폭에 맞춰 원래 비율로 표시) / 카메라 영상(줌, 거울 반영) ↔ 화면
+  function refBox() {
+    const W = vf.clientWidth, H = vf.clientHeight, ar = olRef.w / olRef.h;
+    if (ar > W / H) { const dh = W / ar; return { ox: 0, oy: (H - dh) / 2, dw: W, dh }; }
+    const dw = H * ar; return { ox: (W - dw) / 2, oy: 0, dw, dh: H };
+  }
+  function vidToDisp(vx, vy) {
+    const W = vf.clientWidth, H = vf.clientHeight, mx = S.facing === 'user' ? -1 : 1;
+    return [(0.5 + (vx - 0.5) * digitalZoom * mx) * W, (0.5 + (vy - 0.5) * digitalZoom) * H];
+  }
+  function dispToVid(x, y) {
+    const W = vf.clientWidth, H = vf.clientHeight, mx = S.facing === 'user' ? -1 : 1;
+    return [0.5 + (x / W - 0.5) / (digitalZoom * mx), 0.5 + (y / H - 0.5) / digitalZoom];
+  }
+  function drawOutline() {
+    const W = vf.clientWidth, H = vf.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (outlineCv.width !== Math.round(W * dpr) || outlineCv.height !== Math.round(H * dpr)) { outlineCv.width = Math.round(W * dpr); outlineCv.height = Math.round(H * dpr); }
+    const x = outlineCv.getContext('2d');
+    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, outlineCv.width, outlineCv.height);
+    if (!olRef || S.guideMode !== 'outline') return;
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const bx = refBox(), good = liveScore != null && liveScore >= 0.9;
+    x.lineWidth = 3; x.lineCap = 'round'; x.strokeStyle = good ? '#6EE7A0' : '#FF8A3D';
+    x.shadowColor = 'rgba(0,0,0,0.6)'; x.shadowBlur = 4;
+    x.beginPath();
+    olRef.segs.forEach((s) => {
+      x.moveTo(bx.ox + s[0] * bx.dw, bx.oy + s[1] * bx.dh); x.lineTo(bx.ox + s[2] * bx.dw, bx.oy + s[3] * bx.dh);
+    });
+    x.stroke();
+    x.shadowBlur = 0;
+    // 목표 지점(어깨, 골반): 속 빈 원 / 지금 내 위치: 흰 점
+    const KP = [11, 12, 23, 24];
+    KP.forEach((i) => {
+      const l = olRef.lm[i]; if (!l || l[2] < 0.5) return;
+      x.beginPath(); x.arc(bx.ox + l[0] * bx.dw, bx.oy + l[1] * bx.dh, 9, 0, Math.PI * 2);
+      x.lineWidth = 2.5; x.strokeStyle = good ? '#6EE7A0' : '#FF8A3D'; x.stroke();
+    });
+    if (liveDet && liveDet.lm) KP.forEach((i) => {
+      const l = liveDet.lm[i]; if (!l || l[2] < 0.5) return;
+      const p = vidToDisp(l[0], l[1]);
+      x.beginPath(); x.arc(p[0], p[1], 5, 0, Math.PI * 2); x.fillStyle = '#FFFFFF'; x.fill();
+    });
+  }
+  // 화면 위 격자에서 기준 실루엣과 지금 실루엣이 겹치는 비율(머리, 폰 든 팔은 제외)
+  function matchScore(det) {
+    if (!olRef || !det || !det.mask) return null;
+    const W = vf.clientWidth, H = vf.clientHeight, GX = 45, GY = 60;
+    const bx = refBox(), rm = olRef.md, lm = det.mask;
+    const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
+    const lz = exclZones({ lm: det.lm, pose: S.pose }, vw, vh);
+    let I = 0, U = 0;
+    for (let gy = Math.floor(GY * 0.1); gy < Math.ceil(GY * 0.92); gy++) {
+      const y = (gy + 0.5) / GY * H;
+      for (let gx = 0; gx < GX; gx++) {
+        const xx = (gx + 0.5) / GX * W;
+        const rx = (xx - bx.ox) / bx.dw, ry = (y - bx.oy) / bx.dh;
+        let a = 0;
+        if (rx >= 0 && ry >= 0 && rx < 1 && ry < 1) {
+          if (olRef.zones && inZones(olRef.zones, rx * olRef.w, ry * olRef.h)) continue;
+          a = rm.data[Math.floor(ry * rm.h) * rm.w + Math.floor(rx * rm.w)];
+        }
+        const v = dispToVid(xx, y);
+        let b = 0;
+        if (v[0] >= 0 && v[1] >= 0 && v[0] < 1 && v[1] < 1) {
+          if (lz && inZones(lz, v[0] * vw, v[1] * vh)) continue;
+          b = lm.data[Math.floor(v[1] * lm.h) * lm.w + Math.floor(v[0] * lm.w)];
+        }
+        I += a & b; U += a | b;
+      }
+    }
+    return U ? I / U : 0;
+  }
+  function renderMatch() {
+    const el = $('match');
+    const on = S.guideMode === 'outline' && olRef && $('screen-camera').classList.contains('active');
+    el.classList.toggle('hidden', !on);
+    if (!on) return;
+    if (liveScore == null) { el.textContent = liveDet === null ? '몸을 찾는 중' : '몸이 안 보여요'; el.className = 'pill match'; return; }
+    const pct = Math.round(liveScore * 100);
+    el.textContent = `일치 ${pct}%`;
+    el.className = 'pill match ' + (liveScore >= 0.9 ? 'good' : liveScore >= 0.75 ? 'mid' : '');
+  }
+  function liveLoop() {
+    const active = $('screen-camera').classList.contains('active') && !document.hidden && S.guideMode === 'outline' &&
+      olRef && video.videoWidth && !counting && !$('screen-review').classList.contains('active');
+    if (!active || liveBusy) { setTimeout(liveLoop, 400); return; }
+    liveBusy = true;
+    detectPose(video).then((det) => {
+      liveDet = det || false;
+      const v = det ? matchScore(det) : null;
+      liveScore = v == null ? null : (liveScore == null ? v : liveScore * 0.5 + v * 0.5);
+    }).catch(() => {}).finally(() => {
+      liveBusy = false; drawOutline(); renderMatch(); setTimeout(liveLoop, 80);
+    });
+  }
+  function applyGuideMode() {
+    const outline = S.guideMode === 'outline';
+    $('btn-guide-mode').textContent = outline ? '윤곽' : '사진';
+    $('ghost-op').classList.toggle('hidden', outline); $('ghost-op-label').classList.toggle('hidden', outline);
+    ghost.style.opacity = outline ? '0' : String(S.ghostOp / 100);
+    drawOutline(); renderMatch();
+  }
+  $('btn-guide-mode').addEventListener('click', () => {
+    S.guideMode = S.guideMode === 'outline' ? 'photo' : 'outline'; saveSettings(); applyGuideMode();
+    toast(S.guideMode === 'outline' ? '윤곽선 가이드' : '사진 겹쳐보기', 1200);
+  });
+  window.addEventListener('resize', () => setTimeout(drawOutline, 80));
+
   document.querySelectorAll('#pose-seg button').forEach((b) =>
     b.addEventListener('click', () => { S.pose = b.dataset.pose; saveSettings(); renderPose(); }));
   $('btn-set').addEventListener('click', () => { S.setMode = !S.setMode; saveSettings(); renderPose(); });
@@ -1898,7 +2056,7 @@
       .then((r) => r.update()).catch(() => {});
   }
   $('app-version').textContent = APP_VERSION;
-  renderTimer(); renderGuides();
+  renderTimer(); renderGuides(); applyGuideMode(); liveLoop();
   // 시작할 때: 예전 형식 옮기기 → 목록 → 뒤에서 조용히 기준 사진에 맞추기
   migrateBlobs().then(renderHome).then(async () => {
     for (const p of POSES) { await chooseBestRef(p, false).catch(() => {}); await refitPose(p, false).catch(() => {}); }

@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/app.css?v=19">
+<link rel="stylesheet" href="css/app.css?v=20">
 </head>
 <body>
 
@@ -39,6 +39,8 @@
     <div class="vf" id="vf">
       <video id="video" playsinline muted autoplay></video>
       <img id="ghost" alt="" aria-hidden="true">
+      <canvas id="outline" class="outline" aria-hidden="true"></canvas>
+      <div id="match" class="pill match hidden"></div>
       <div id="guides" class="guides">
         <div class="guide h" data-key="shoulder"><span>어깨선</span></div>
         <div class="guide h" data-key="navel"><span>배꼽선</span></div>
@@ -61,6 +63,7 @@
           <div class="muted">겹쳐보기 기준</div>
           <div id="ghost-label" class="strong">아직 사진 없음</div>
         </div>
+        <button id="btn-guide-mode" class="mode-btn" aria-label="가이드 방식 바꾸기">윤곽</button>
         <label for="ghost-op" class="muted nowrap" id="ghost-op-label">40%</label>
         <input id="ghost-op" type="range" min="0" max="80" value="40" aria-label="겹쳐보기 투명도">
       </div>
@@ -340,6 +343,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="vendor/piexif.js"></script>
-<script src="js/app.js?v=19"></script>
+<script src="js/app.js?v=20"></script>
 </body>
 </html>
