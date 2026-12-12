@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v23 (12.08)';
+  const APP_VERSION = 'v24 (12.12)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -1213,12 +1213,13 @@
     return u ? i / u : 0;
   }
   // refRec(기준)와 rec의 원본 크기(w, h)가 필요
-  function autoAdjust(refRec, rw, rh, rec, w, h) {
+  function autoAdjust(refRec, rw, rh, rec, w, h, startAdj) {
     const A = warpMask(refRec, rw, rh, refRec.adjust); if (!A) return null;
     if (!maskData(rec)) return null;
     let best = { v: -1, dx: 0, dy: 0, ds: 1, dr: 0 };
     const tryAdj = (dx, dy, ds, dr) => { const B = warpMask(rec, w, h, { dx, dy, ds, dr }); if (!B) return; const v = iou(A, B); if (v > best.v) best = { v, dx, dy, ds, dr }; };
-    tryAdj(0, 0, 1, 0);
+    const s0 = Object.assign({ dx: 0, dy: 0, ds: 1, dr: 0 }, startAdj || {});
+    tryAdj(s0.dx, s0.dy, s0.ds, s0.dr);
     const start = best.v, deg = Math.PI / 180;
     // 이동, 크기, 기울기(최대 약 ±7도)를 거친 단계에서 고운 단계로 찾기
     [[0.025, 3, 2 * deg, 3], [0.008, 2, 0.7 * deg, 2], [0.003, 2, 0.25 * deg, 2]].forEach(([st, rg, rs, rr]) => {
@@ -1709,9 +1710,9 @@
     } catch (e) { return start; }
   }
   // 기준 사진에 맞추기: 윤곽 → 디테일 순서
-  function fitTo(ref, refIm, r, im) {
-    const a1 = autoAdjust(ref, refIm.w, refIm.h, r, im.w, im.h);
-    return detailAdjust(ref, refIm, r, im, a1 || { dx: 0, dy: 0, ds: 1, dr: 0 }) || a1;
+  function fitTo(ref, refIm, r, im, startAdj) {
+    const a1 = autoAdjust(ref, refIm.w, refIm.h, r, im.w, im.h, startAdj);
+    return detailAdjust(ref, refIm, r, im, a1 || startAdj || { dx: 0, dy: 0, ds: 1, dr: 0 }) || a1;
   }
 
   // ---------- 비교 ----------
@@ -1920,10 +1921,20 @@
   async function drawCompare() {
     cmpA = await drawOne($('cmp-a').value, $('cmp-ca'));
     cmpB = await drawOne($('cmp-b').value, $('cmp-cb'));
-    // 두 사진 모두 기준 사진에 맞춰 저장된 값으로 그린다
+    // 두 사진은 각각 기준 사진에 맞춰져 있고, 비교할 때는 이후 사진을 이전 사진에 한 번 더 직접 맞춘다
+    // (각자의 작은 오차가 더해져 밀어서 보기 경계선에서 어긋나 보이는 걸 줄이기 위해. 저장은 하지 않음)
+    let paired = false;
+    if (cmpA && cmpB && cmpA._im && cmpB._im && !cmpB.adjust && cmpA.id !== cmpB.id) {
+      const start = cmpB.autoAdj || { dx: 0, dy: 0, ds: 1, dr: 0 };
+      const adj = fitTo(cmpA, cmpA._im, cmpB, cmpB._im, start);
+      if (adj && (Math.abs(adj.dx - (start.dx || 0)) > 1e-4 || Math.abs(adj.dy - (start.dy || 0)) > 1e-4 || Math.abs((adj.ds || 1) - (start.ds || 1)) > 1e-4 || Math.abs((adj.dr || 0) - (start.dr || 0)) > 1e-5)) {
+        cmpB.pairAdj = adj; paired = true;
+        drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, adj);
+      }
+    }
     const refId = S.ghostId[cmpPose];
     const lab = (r) => r ? `${fmtShort(r.takenAt)}${r.weight ? ' ' + r.weight + 'kg' : ''}${r.id === refId ? ' 기준' : ''}` : '';
-    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB);
+    $('cmp-ta').textContent = lab(cmpA); $('cmp-tb').textContent = lab(cmpB) + (paired ? ' 맞춤' : '');
   }
   $('cmp-a').addEventListener('change', () => { setFitting(false); drawCompare(); });
   $('cmp-b').addEventListener('change', () => { setFitting(false); drawCompare(); });
@@ -1941,7 +1952,7 @@
   // 미세 조정: 겹치기 상태에서 이후 사진을 끌고, 두 손가락으로 크기 조절
   function setFitting(on) {
     fitting = on;
-    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1, dr: 0 }, cmpB.adjust || cmpB.autoAdj || {});
+    if (on && cmpB) fitAdj = Object.assign({ dx: 0, dy: 0, ds: 1, dr: 0 }, cmpB.adjust || cmpB.pairAdj || cmpB.autoAdj || {});
     $('cmp-box').classList.toggle('fitting', on);
     renderCmpControls();
   }
