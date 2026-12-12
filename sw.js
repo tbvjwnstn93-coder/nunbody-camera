@@ -1,5 +1,5 @@
 // 오프라인용 캐시. 온라인이면 항상 새 파일을 먼저 받아서 업데이트가 바로 반영된다.
-const CACHE = 'nunbody-v24';
+const CACHE = 'nunbody-v25';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'js/app.js', 'vendor/piexif.js',
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'

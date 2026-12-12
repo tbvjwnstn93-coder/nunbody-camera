@@ -12,7 +12,7 @@
   const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TIMERS = [0, 3, 5, 10];
   const LEVEL_OK = 1.5; // 도
-  const APP_VERSION = 'v24 (12.12)';
+  const APP_VERSION = 'v25 (12.12)';
 
   const DEFAULTS = {
     pose: 'front', setMode: true, timer: 5, ghostOp: 40, showGuides: true,
@@ -544,6 +544,12 @@
     if (Math.abs(dx) > 0.08) c.push([Math.abs(dx) * 0.8, dx > 0 ? '몸이 화면 오른쪽에 치우쳤어요' : '몸이 화면 왼쪽에 치우쳤어요']);
     if (Math.abs(dy) > 0.08) c.push([Math.abs(dy) * 0.8, dy > 0 ? '몸이 화면 아래쪽이에요, 폰을 조금 아래로' : '몸이 화면 위쪽이에요, 폰을 조금 위로']);
     if (Math.abs(tilt) > 3) c.push([Math.abs(tilt) / 40, '몸이 기울었어요, 똑바로 서요']);
+    // 어깨선 기울기(한쪽 어깨가 내려감): 정면, 후면만
+    if (S.pose !== 'side') {
+      const sh = ang(ld(12), ld(11)) - ang(rd(12), rd(11));
+      const shn = ((sh + 540) % 360) - 180;
+      if (Math.abs(shn) > 3) c.push([Math.abs(shn) / 35, '어깨 높이를 기준처럼 맞춰요, 한쪽이 내려갔어요']);
+    }
     const ph = phoneHeight(L, video.videoWidth || 1, video.videoHeight || 1), rph = phoneHeight(Rl, olRef.w, olRef.h);
     if (ph != null && rph != null && Math.abs(ph - rph) > 0.1) c.push([Math.abs(ph - rph) * 0.9, ph > rph ? '폰을 조금 낮게 들어요' : '폰을 조금 높게 들어요']);
     if (!c.length) return '';
@@ -1698,9 +1704,9 @@
       const sc = (a) => { const B = detailPatch(rec, im, a); return B ? ncc(A, B) : -1; };
       best.v = sc(best);
       const v0 = best.v, deg = Math.PI / 180;
-      [[0.006, 3, 0.5 * deg], [0.002, 2, 0.2 * deg]].forEach(([st, rg, rs]) => {
+      [[0.006, 3, 0.5 * deg, 2], [0.002, 2, 0.2 * deg, 1]].forEach(([st, rg, rs, rr]) => {
         const b0 = Object.assign({}, best);
-        for (let i = -rg; i <= rg; i++) for (let j = -rg; j <= rg; j++) for (let k = -1; k <= 1; k++) for (let q = -1; q <= 1; q++) {
+        for (let i = -rg; i <= rg; i++) for (let j = -rg; j <= rg; j++) for (let k = -1; k <= 1; k++) for (let q = -rr; q <= rr; q++) {
           const a = { dx: b0.dx + i * st, dy: b0.dy + j * st, ds: b0.ds * (1 + k * st), dr: b0.dr + q * rs };
           const v = sc(a); if (v > best.v) best = Object.assign(a, { v });
         }
@@ -1710,6 +1716,45 @@
     } catch (e) { return start; }
   }
   // 기준 사진에 맞추기: 윤곽 → 디테일 순서
+  // 골격으로 맞추기: 두 사진의 양쪽 어깨, 골반 4곳이 겹치도록 이동, 크기, 기울기를 계산(손에 든 물건, 옷에 안 끌림)
+  function applyM(m, p) { return [m.a * p[0] + m.c * p[1] + m.e, m.b * p[0] + m.d * p[1] + m.f]; }
+  function skeletonAdjust(ref, refIm, r, im, startAdj) {
+    if (!ref.lm || !r.lm) return null;
+    const ids = [11, 12, 23, 24].filter((i) => ref.lm[i] && r.lm[i]);
+    if (ids.length < 4) return null;
+    const mA = fullMatrix(ref, refIm.w, refIm.h), s0 = Object.assign({ dx: 0, dy: 0, ds: 1, dr: 0 }, startAdj || {});
+    const mB = fullMatrix(r, im.w, im.h, s0);
+    const pa = ids.map((i) => applyM(mA, [ref.lm[i][0] * refIm.w, ref.lm[i][1] * refIm.h]));
+    const pb = ids.map((i) => applyM(mB, [r.lm[i][0] * im.w, r.lm[i][1] * im.h]));
+    const n = ids.length, ma = [0, 0], mb = [0, 0];
+    pa.forEach((p) => { ma[0] += p[0] / n; ma[1] += p[1] / n; }); pb.forEach((p) => { mb[0] += p[0] / n; mb[1] += p[1] / n; });
+    let A = 0, B = 0, V = 0;
+    for (let i = 0; i < n; i++) {
+      const sx = pb[i][0] - mb[0], sy = pb[i][1] - mb[1], dx = pa[i][0] - ma[0], dy = pa[i][1] - ma[1];
+      A += sx * dx + sy * dy; B += sx * dy - sy * dx; V += sx * sx + sy * sy;
+    }
+    if (!V) return null;
+    const sc = A / V, ss = B / V, k2 = Math.hypot(sc, ss), th = Math.atan2(ss, sc);
+    if (Math.abs(th) > 8 * Math.PI / 180 || k2 < 0.85 || k2 > 1.15) return null;
+    // S(x) = M2 x + t2,  M2 = [[sc,-ss],[ss,sc]],  t2 = ma - M2 mb
+    const t2 = [ma[0] - (sc * mb[0] - ss * mb[1]), ma[1] - (ss * mb[0] + sc * mb[1])];
+    const Tx = AW / 2, Ty = (SY + HY) / 2 * AH;
+    const p1 = [Tx + s0.dx * AW, Ty + s0.dy * AH]; // T + d1
+    const q = [sc * p1[0] - ss * p1[1] + t2[0], ss * p1[0] + sc * p1[1] + t2[1]];
+    return { dx: (q[0] - Tx) / AW, dy: (q[1] - Ty) / AH, ds: s0.ds * k2, dr: s0.dr + th };
+  }
+  // 두 방식(윤곽부터 / 골격부터)으로 맞춰 보고 몸 안쪽 선이 더 잘 겹치는 쪽을 쓴다
+  function bestFit(ref, refIm, r, im, startAdj) {
+    const cands = [];
+    const a = fitTo(ref, refIm, r, im, startAdj); if (a) cands.push(a);
+    const sk = skeletonAdjust(ref, refIm, r, im, startAdj);
+    if (sk) { const b = detailAdjust(ref, refIm, r, im, sk) || sk; cands.push(b); }
+    if (!cands.length) return null;
+    const A = detailPatch(ref, refIm, ref.adjust || ref.autoAdj || undefined); if (!A) return cands[0];
+    let best = null, bv = -2;
+    cands.forEach((c) => { const B = detailPatch(r, im, c); const v = B ? ncc(A, B) : -1; if (v > bv) { bv = v; best = c; } });
+    return best;
+  }
   function fitTo(ref, refIm, r, im, startAdj) {
     const a1 = autoAdjust(ref, refIm.w, refIm.h, r, im.w, im.h, startAdj);
     return detailAdjust(ref, refIm, r, im, a1 || startAdj || { dx: 0, dy: 0, ds: 1, dr: 0 }) || a1;
@@ -1842,7 +1887,7 @@
     }
     if (!force && rec.fitKey === ref.key) return recWithDate(rec);
     const r = await ensureDetected(rec, im);
-    const adj = fitTo(ref.r, ref.im, r, im);
+    const adj = bestFit(ref.r, ref.im, r, im);
     if (adj && (adj.dx || adj.dy || adj.ds !== 1 || adj.dr)) rec.autoAdj = adj; else delete rec.autoAdj;
     rec.fb = makeFeedback(ref, r, im, rec.adjust || rec.autoAdj);
     rec.fitKey = ref.key;
@@ -1926,7 +1971,7 @@
     let paired = false;
     if (cmpA && cmpB && cmpA._im && cmpB._im && !cmpB.adjust && cmpA.id !== cmpB.id) {
       const start = cmpB.autoAdj || { dx: 0, dy: 0, ds: 1, dr: 0 };
-      const adj = fitTo(cmpA, cmpA._im, cmpB, cmpB._im, start);
+      const adj = bestFit(cmpA, cmpA._im, cmpB, cmpB._im, start);
       if (adj && (Math.abs(adj.dx - (start.dx || 0)) > 1e-4 || Math.abs(adj.dy - (start.dy || 0)) > 1e-4 || Math.abs((adj.ds || 1) - (start.ds || 1)) > 1e-4 || Math.abs((adj.dr || 0) - (start.dr || 0)) > 1e-5)) {
         cmpB.pairAdj = adj; paired = true;
         drawAligned($('cmp-cb').getContext('2d'), cmpB._im.img, cmpB._im.w, cmpB._im.h, cmpB, 0, 0, 1, adj);
